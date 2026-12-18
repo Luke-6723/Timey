@@ -2,6 +2,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 pub type ProjectId = u64;
+pub type SessionId = u64;
+
+/// Every project has a Main session without storing it; extra sessions start at 1.
+pub const MAIN_SESSION_ID: SessionId = 0;
+pub const MAIN_SESSION_NAME: &str = "Main";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,11 +99,25 @@ pub struct Milestone {
     pub pay: Option<MilestonePay>,
 }
 
-/// One prompt to the AI: recorded when AI Generating starts from Active Tasking or from idle.
+/// One prompt to the AI. The activity switch records Main turns when AI Generating starts
+/// from Active Tasking or from idle; a session's Prompt button records a turn for that session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub project_id: ProjectId,
     pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub session_id: SessionId,
+}
+
+/// An extra AI session on a project, such as a second terminal. Closed sessions are kept
+/// so past milestones can still name them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: SessionId,
+    pub project_id: ProjectId,
+    pub name: String,
+    #[serde(default)]
+    pub closed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +146,8 @@ pub struct TrackerData {
     pub next_project_id: ProjectId,
     pub milestones: Vec<Milestone>,
     pub turns: Vec<Turn>,
+    pub sessions: Vec<Session>,
+    pub next_session_id: SessionId,
 }
 
 fn default_currency() -> String {

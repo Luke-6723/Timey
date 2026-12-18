@@ -5,6 +5,7 @@ mod charts;
 mod dialogs;
 mod fonts;
 mod pay_fields;
+mod sessions_card;
 mod theme;
 mod tracker_panel;
 mod views;
@@ -19,7 +20,7 @@ use eframe::egui::{
 };
 
 use self::{
-    dialogs::{FormOutcome, ProjectDialog, ProjectForm},
+    dialogs::{FormOutcome, ProjectDialog, ProjectForm, SessionForm},
     pay_fields::PayFields,
     theme::{
         BACKGROUND, CONTROL_HEIGHT, DANGER, RADIUS_MD, SIDEBAR, SPACE_LG, SPACE_SM, SPACE_XL,
@@ -29,13 +30,25 @@ use self::{
 };
 use crate::{
     export::{export_csv_file, export_milestones_csv_file},
-    model::{Activity, DEFAULT_CURRENCY, ProjectId},
+    model::{Activity, DEFAULT_CURRENCY, MAIN_SESSION_ID, MAIN_SESSION_NAME, ProjectId, SessionId},
     report::{Period, format_duration},
     storage::Storage,
     tracker::Tracker,
 };
 
 const APP_NAME: &str = "Timey";
+/// Ctrl+1 to Ctrl+9 press the Prompt button of the session in that row, Main first.
+const SESSION_KEYS: [Key; 9] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+];
 const TRACKER_PANEL_WIDTH: f32 = 380.0;
 const COMPACT_BREAKPOINT: f32 = 760.0;
 const TOAST_DURATION: Duration = Duration::from_secs(4);
@@ -202,6 +215,18 @@ impl TimeyApp {
         let Some(project_id) = self.selected_project else {
             return;
         };
+
+        let session_ids: Vec<SessionId> = self
+            .session_rows(project_id)
+            .into_iter()
+            .map(|(session_id, _)| session_id)
+            .collect();
+        for (session_id, key) in session_ids.into_iter().zip(SESSION_KEYS) {
+            if context.input_mut(|input| input.consume_key(Modifiers::COMMAND, key)) {
+                self.prompt_session(project_id, session_id, now);
+            }
+        }
+
         let pressed = |key: Key| context.input_mut(|input| input.consume_key(Modifiers::NONE, key));
 
         if pressed(Key::Num1) {
@@ -299,7 +324,54 @@ impl TimeyApp {
                 self.save_project_settings(project_id, form)
             }
             ProjectDialog::Delete { project_id, name } => self.delete_project(project_id, &name),
+            ProjectDialog::AddSession { project_id, form } => {
+                self.add_session(project_id, &form.name)
+            }
         }
+    }
+
+    fn open_add_session_dialog(&mut self, project_id: ProjectId) {
+        let form = SessionForm::default();
+        self.dialog = Some(ProjectDialog::AddSession { project_id, form });
+    }
+
+    fn add_session(&mut self, project_id: ProjectId, name: &str) {
+        if let Err(error) = self.tracker.add_session(project_id, name) {
+            self.show_error(error.to_string());
+            return;
+        }
+
+        self.persist();
+    }
+
+    fn prompt_session(&mut self, project_id: ProjectId, session_id: SessionId, now: DateTime<Utc>) {
+        if let Err(error) = self.tracker.prompt(project_id, session_id, now) {
+            self.show_error(error.to_string());
+            return;
+        }
+
+        self.persist();
+    }
+
+    fn close_session(&mut self, session_id: SessionId, now: DateTime<Utc>) {
+        if let Err(error) = self.tracker.close_session(session_id, now) {
+            self.show_error(error.to_string());
+            return;
+        }
+
+        self.persist();
+    }
+
+    /// Main first, then the project's open sessions, in the order their shortcuts use.
+    fn session_rows(&self, project_id: ProjectId) -> Vec<(SessionId, String)> {
+        let main = (MAIN_SESSION_ID, MAIN_SESSION_NAME.to_string());
+        let others = self
+            .tracker
+            .open_sessions(project_id)
+            .into_iter()
+            .map(|session| (session.id, session.name.clone()));
+
+        std::iter::once(main).chain(others).collect()
     }
 
     /// Checks the pay amount before creating anything, so a typo never leaves a half-made project.
@@ -599,6 +671,12 @@ fn choose_csv_path(suggested_name: &str) -> Option<std::path::PathBuf> {
         .set_file_name(suggested_name)
         .add_filter("CSV", &["csv"])
         .save_file()
+}
+
+fn session_shortcut(row_index: usize) -> Option<KeyboardShortcut> {
+    SESSION_KEYS
+        .get(row_index)
+        .map(|key| KeyboardShortcut::new(Modifiers::COMMAND, *key))
 }
 
 fn new_project_shortcut() -> KeyboardShortcut {

@@ -18,13 +18,13 @@ use super::{
     },
 };
 use crate::{
-    model::{BilledTime, MilestonePay, Project, ProjectId, Rate, TrackerData},
+    model::{BilledTime, MAIN_SESSION_ID, MilestonePay, Project, ProjectId, Rate, TrackerData},
     money::format_money,
     report::{
-        ActivityTotals, Earnings, MilestoneProgress, MilestoneSummary, billed_duration,
-        earned_between, format_decimal_hours, format_duration, milestone_progress, pay_cents,
-        project_has_pay, project_segments_between, project_totals, start_of_today, timeline_hours,
-        week_by_day,
+        ActivityTotals, Earnings, MilestoneProgress, MilestoneSummary, SessionTurns,
+        billed_duration, earned_between, format_decimal_hours, format_duration, milestone_progress,
+        pay_cents, project_has_pay, project_segments_between, project_totals, start_of_today,
+        timeline_hours, week_by_day,
     },
 };
 
@@ -280,6 +280,9 @@ fn in_progress_card(
             turns_label(progress.in_progress_turns),
             activity_breakdown(totals)
         )));
+        if let Some(sessions) = session_breakdown(&progress.in_progress_session_turns) {
+            ui.label(small_secondary(&sessions));
+        }
     });
 }
 
@@ -375,6 +378,13 @@ fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, currency: &str, now: D
             });
         });
     });
+
+    if let Some(sessions) = session_breakdown(&summary.session_turns) {
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            ui.label(small_secondary(&sessions));
+        });
+    }
 }
 
 struct Tile {
@@ -441,6 +451,23 @@ fn stat_tile(ui: &mut Ui, tile: &Tile) {
         ui.add(Label::new(mono(&tile.value, 24.0)).truncate());
         ui.label(small_secondary(&tile.caption));
     });
+}
+
+/// "Main 5 · API terminal 3", or nothing when every turn was in Main.
+fn session_breakdown(session_turns: &[SessionTurns]) -> Option<String> {
+    let only_main = session_turns
+        .iter()
+        .all(|session| session.session_id == MAIN_SESSION_ID);
+    if only_main {
+        return None;
+    }
+
+    let parts: Vec<String> = session_turns
+        .iter()
+        .map(|session| format!("{} {}", session.name, session.turns))
+        .collect();
+
+    Some(format!("Sessions: {}", parts.join(" · ")))
 }
 
 fn turns_label(count: usize) -> String {

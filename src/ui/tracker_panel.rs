@@ -66,6 +66,8 @@ impl TimeyApp {
         }
 
         ui.add_space(SPACE_LG);
+        self.sessions_card(ui, project_id, now);
+        ui.add_space(SPACE_LG);
         self.today_card(ui, project_id, now);
     }
 
@@ -296,8 +298,9 @@ impl TimeyApp {
             return;
         };
         let mut outcome = FormOutcome::KeepOpen;
+        let is_opening = !form.has_requested_focus;
 
-        Frame::new()
+        let form_card = Frame::new()
             .fill(SURFACE)
             .stroke(Stroke::new(1.5, PRIMARY))
             .corner_radius(CornerRadius::same(RADIUS_LG))
@@ -338,6 +341,11 @@ impl TimeyApp {
                     outcome = footer_outcome;
                 }
             });
+
+        // The panel scrolls, so bring the whole form, Save button included, into view.
+        if is_opening {
+            form_card.response.scroll_to_me(Some(Align::Max));
+        }
 
         match outcome {
             FormOutcome::Submit => self.save_milestone(project_id, now),

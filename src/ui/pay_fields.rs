@@ -80,8 +80,11 @@ impl PayFields {
 
 /// Draws the pay inputs. Returns true when Enter was pressed in the amount field.
 pub fn show(ui: &mut Ui, fields: &mut PayFields, currency: &str, context: PayContext) -> bool {
-    ui.label(small_secondary("Pay"));
-    ui.add_space(SPACE_XS);
+    // Project settings already has a heading for this, so only the milestone form labels it.
+    if context == PayContext::Milestone {
+        ui.label(small_secondary("Pay"));
+        ui.add_space(SPACE_XS);
+    }
     segmented(ui, &mut fields.kind, &PAY_KIND_OPTIONS);
     if fields.kind == PayKind::NoPay {
         return false;

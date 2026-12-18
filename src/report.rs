@@ -1,6 +1,11 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 
-use crate::model::{Activity, BilledTime, Milestone, MilestonePay, ProjectId, Rate, TrackerData};
+use std::collections::BTreeMap;
+
+use crate::model::{
+    Activity, BilledTime, MAIN_SESSION_ID, MAIN_SESSION_NAME, Milestone, MilestonePay, ProjectId,
+    Rate, SessionId, TrackerData, Turn,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Period {
@@ -78,7 +83,16 @@ pub struct MilestoneSummary<'a> {
     pub totals: ActivityTotals,
     /// What the milestone paid, in cents, when it has pay set.
     pub pay_cents: Option<i64>,
-    /// Prompts sent since the previous milestone.
+    /// Prompts sent since the previous milestone, across every session.
+    pub turns: usize,
+    /// The same prompts split by session, Main first. Sessions without turns are left out.
+    pub session_turns: Vec<SessionTurns>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTurns {
+    pub session_id: SessionId,
+    pub name: String,
     pub turns: usize,
 }
 
@@ -88,8 +102,10 @@ pub struct MilestoneProgress<'a> {
     pub reached: Vec<MilestoneSummary<'a>>,
     /// Time since the latest milestone, or since the start when there is none.
     pub in_progress: ActivityTotals,
-    /// Prompts sent since the latest milestone.
+    /// Prompts sent since the latest milestone, across every session.
     pub in_progress_turns: usize,
+    /// The same prompts split by session, Main first. Sessions without turns are left out.
+    pub in_progress_session_turns: Vec<SessionTurns>,
 }
 
 impl<'a> MilestoneProgress<'a> {
@@ -162,35 +178,42 @@ pub fn milestone_progress(
     milestones.sort_by_key(|milestone| milestone.reached_at);
 
     let project_segments = segments(data, &|id| id == project_id, now);
-    let turn_times: Vec<DateTime<Utc>> = data
+    let project_turns: Vec<&Turn> = data
         .turns
         .iter()
         .filter(|turn| turn.project_id == project_id)
-        .map(|turn| turn.started_at)
         .collect();
     let mut reached = Vec::new();
     let mut previous_reached_at = None;
     for milestone in milestones {
         let totals = totals_between(&project_segments, previous_reached_at, milestone.reached_at);
         let pay_cents = milestone.pay.map(|pay| pay_cents(pay, totals));
-        let turns = turns_between(&turn_times, previous_reached_at, Some(milestone.reached_at));
+        let session_turns = session_turns_between(
+            data,
+            &project_turns,
+            previous_reached_at,
+            Some(milestone.reached_at),
+        );
         reached.push(MilestoneSummary {
             milestone,
             totals,
             pay_cents,
-            turns,
+            turns: total_turns(&session_turns),
+            session_turns,
         });
         previous_reached_at = Some(milestone.reached_at);
     }
 
     let in_progress = totals_between(&project_segments, previous_reached_at, now);
-    let in_progress_turns = turns_between(&turn_times, previous_reached_at, None);
+    let in_progress_session_turns =
+        session_turns_between(data, &project_turns, previous_reached_at, None);
     reached.reverse();
 
     MilestoneProgress {
         reached,
         in_progress,
-        in_progress_turns,
+        in_progress_turns: total_turns(&in_progress_session_turns),
+        in_progress_session_turns,
     }
 }
 
@@ -374,17 +397,48 @@ fn totals_between(
     totals
 }
 
-/// Turns started after `after` and no later than `until`; an open end counts everything.
-fn turns_between(
-    turn_times: &[DateTime<Utc>],
+/// The name a session is shown under. Main is never stored, so it is named here.
+pub fn session_name(data: &TrackerData, session_id: SessionId) -> String {
+    if session_id == MAIN_SESSION_ID {
+        return MAIN_SESSION_NAME.to_string();
+    }
+
+    data.sessions
+        .iter()
+        .find(|session| session.id == session_id)
+        .map(|session| session.name.clone())
+        .unwrap_or_else(|| format!("Session {session_id}"))
+}
+
+/// Turns started after `after` and no later than `until`, counted per session.
+/// An open end counts everything.
+fn session_turns_between(
+    data: &TrackerData,
+    turns: &[&Turn],
     after: Option<DateTime<Utc>>,
     until: Option<DateTime<Utc>>,
-) -> usize {
-    turn_times
+) -> Vec<SessionTurns> {
+    let mut counts: BTreeMap<SessionId, usize> = BTreeMap::new();
+    let turns_in_range = turns
         .iter()
-        .filter(|started_at| after.is_none_or(|after| **started_at > after))
-        .filter(|started_at| until.is_none_or(|until| **started_at <= until))
-        .count()
+        .filter(|turn| after.is_none_or(|after| turn.started_at > after))
+        .filter(|turn| until.is_none_or(|until| turn.started_at <= until));
+    for turn in turns_in_range {
+        *counts.entry(turn.session_id).or_default() += 1;
+    }
+
+    counts
+        .into_iter()
+        .map(|(session_id, turns)| SessionTurns {
+            session_id,
+            name: session_name(data, session_id),
+            turns,
+        })
+        .collect()
+}
+
+fn total_turns(session_turns: &[SessionTurns]) -> usize {
+    session_turns.iter().map(|session| session.turns).sum()
 }
 
 fn clip(segment: Segment, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Segment> {

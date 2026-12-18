@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use crate::model::{
-    Activity, DEFAULT_CURRENCY, Milestone, MilestonePay, Project, ProjectId, Rate, RunningTimer,
-    TimeEntry, TrackerData, Turn,
+    Activity, DEFAULT_CURRENCY, MAIN_SESSION_ID, Milestone, MilestonePay, Project, ProjectId, Rate,
+    RunningTimer, Session, SessionId, TimeEntry, TrackerData, Turn,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -14,6 +14,8 @@ pub enum TrackerError {
     DuplicateProjectName(String),
     #[error("Project {0} does not exist")]
     UnknownProject(ProjectId),
+    #[error("Session {0} does not exist on this project or is closed")]
+    UnknownSession(SessionId),
 }
 
 #[derive(Debug, Default)]
@@ -122,6 +124,9 @@ impl Tracker {
             .milestones
             .retain(|milestone| milestone.project_id != project_id);
         self.data.turns.retain(|turn| turn.project_id != project_id);
+        self.data
+            .sessions
+            .retain(|session| session.project_id != project_id);
 
         Ok(())
     }
@@ -159,6 +164,32 @@ impl Tracker {
             .map(|entry| entry.activity)
     }
 
+    fn is_open_session(&self, project_id: ProjectId, session_id: SessionId) -> bool {
+        if session_id == MAIN_SESSION_ID {
+            return true;
+        }
+
+        self.open_sessions(project_id)
+            .iter()
+            .any(|session| session.id == session_id)
+    }
+
+    fn session_name(&self, project_id: ProjectId, typed_name: &str) -> String {
+        let trimmed_name = typed_name.trim();
+        if !trimmed_name.is_empty() {
+            return trimmed_name.to_string();
+        }
+
+        let existing_count = self
+            .data
+            .sessions
+            .iter()
+            .filter(|session| session.project_id == project_id)
+            .count();
+
+        format!("Session {}", existing_count + 2)
+    }
+
     fn milestone_name(&self, project_id: ProjectId, typed_name: &str) -> String {
         let trimmed_name = typed_name.trim();
         if !trimmed_name.is_empty() {
@@ -188,10 +219,87 @@ impl Tracker {
             self.data.turns.push(Turn {
                 project_id,
                 started_at: now,
+                session_id: MAIN_SESSION_ID,
             });
         }
 
         Ok(())
+    }
+
+    /// Records a prompt sent in one session, even while AI is already generating, and makes
+    /// sure the timer is on AI Generating.
+    pub fn prompt(
+        &mut self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        now: DateTime<Utc>,
+    ) -> Result<(), TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        if !self.is_open_session(project_id, session_id) {
+            return Err(TrackerError::UnknownSession(session_id));
+        }
+
+        self.begin(project_id, Activity::AiGenerating, now)?;
+        self.data.turns.push(Turn {
+            project_id,
+            started_at: now,
+            session_id,
+        });
+
+        Ok(())
+    }
+
+    /// Adds a session to the project. A blank name becomes "Session N", counting Main as 1.
+    pub fn add_session(
+        &mut self,
+        project_id: ProjectId,
+        name: &str,
+    ) -> Result<SessionId, TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        let session_id = self.data.next_session_id.max(MAIN_SESSION_ID + 1);
+        let name = self.session_name(project_id, name);
+        self.data.next_session_id = session_id + 1;
+        self.data.sessions.push(Session {
+            id: session_id,
+            project_id,
+            name,
+            closed_at: None,
+        });
+
+        Ok(session_id)
+    }
+
+    /// Hides the session from the tracker. Its turns stay with the milestones they belong to.
+    pub fn close_session(
+        &mut self,
+        session_id: SessionId,
+        now: DateTime<Utc>,
+    ) -> Result<(), TrackerError> {
+        let session = self
+            .data
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id && session.closed_at.is_none())
+            .ok_or(TrackerError::UnknownSession(session_id))?;
+
+        session.closed_at = Some(now);
+
+        Ok(())
+    }
+
+    /// The project's sessions that are not closed, oldest first. Main is not included.
+    pub fn open_sessions(&self, project_id: ProjectId) -> Vec<&Session> {
+        self.data
+            .sessions
+            .iter()
+            .filter(|session| session.project_id == project_id && session.closed_at.is_none())
+            .collect()
     }
 
     /// Carries on with the project's last activity after a pause. Resuming AI Generating

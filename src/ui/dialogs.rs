@@ -29,6 +29,16 @@ pub enum ProjectDialog {
         project_id: ProjectId,
         name: String,
     },
+    AddSession {
+        project_id: ProjectId,
+        form: SessionForm,
+    },
+}
+
+#[derive(Default)]
+pub struct SessionForm {
+    pub name: String,
+    has_requested_focus: bool,
 }
 
 pub struct ProjectForm {
@@ -100,6 +110,7 @@ pub fn show(context: &egui::Context, dialog: &mut ProjectDialog) -> FormOutcome 
                     project_form_dialog(ui, "Project settings", "Save", form)
                 }
                 ProjectDialog::Delete { name, .. } => delete_dialog(ui, name),
+                ProjectDialog::AddSession { form, .. } => session_dialog(ui, form),
             }
         });
 
@@ -172,6 +183,38 @@ fn project_form_dialog(
     let footer_outcome = form_footer(ui, submit_label, ButtonColors::primary());
 
     if pressed_enter_in_field {
+        return FormOutcome::Submit;
+    }
+
+    footer_outcome
+}
+
+fn session_dialog(ui: &mut Ui, form: &mut SessionForm) -> FormOutcome {
+    ui.label(section_heading("New session"));
+    ui.add_space(SPACE_MD);
+    ui.label(secondary(
+        "A session is one AI conversation, such as a second terminal. Its Prompt button counts turns for it alone.",
+    ));
+    ui.add_space(SPACE_LG);
+    ui.label(small_secondary("Name (optional)"));
+    ui.add_space(SPACE_XS);
+
+    let response = ui.add(
+        TextEdit::singleline(&mut form.name)
+            .hint_text("e.g. API terminal")
+            .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(10, 8)),
+    );
+    if !form.has_requested_focus {
+        response.request_focus();
+        form.has_requested_focus = true;
+    }
+    let pressed_enter = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+
+    ui.add_space(SPACE_XL);
+    let footer_outcome = form_footer(ui, "Add session", ButtonColors::primary());
+
+    if pressed_enter {
         return FormOutcome::Submit;
     }
 

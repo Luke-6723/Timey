@@ -1,5 +1,5 @@
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use timey::model::{Activity, BilledTime, MilestonePay, Rate, TimeEntry};
+use timey::model::{Activity, BilledTime, MAIN_SESSION_ID, MilestonePay, Rate, TimeEntry};
 use timey::tracker::{Tracker, TrackerError};
 
 fn minutes_after_nine(minutes: i64) -> DateTime<Utc> {
@@ -461,4 +461,113 @@ fn delete_project_removes_its_turns() {
         .expect("delete should succeed");
 
     assert!(tracker.data().turns.is_empty());
+}
+
+#[test]
+fn activity_switch_records_turns_for_main() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+
+    assert_eq!(tracker.data().turns[0].session_id, MAIN_SESSION_ID);
+}
+
+#[test]
+fn new_sessions_are_named_and_listed_in_order() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    let unnamed = tracker
+        .add_session(project_id, "  ")
+        .expect("session should be added");
+    let named = tracker
+        .add_session(project_id, " API terminal ")
+        .expect("session should be added");
+
+    let sessions = tracker.open_sessions(project_id);
+    assert_ne!(unnamed, MAIN_SESSION_ID);
+    assert_ne!(unnamed, named);
+    assert_eq!(sessions[0].name, "Session 2");
+    assert_eq!(sessions[1].name, "API terminal");
+}
+
+#[test]
+fn prompt_counts_a_turn_even_while_generating() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    let session_id = tracker
+        .add_session(project_id, "API terminal")
+        .expect("session should be added");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+
+    tracker
+        .prompt(project_id, session_id, minutes_after_nine(1))
+        .expect("prompt should succeed");
+    tracker
+        .prompt(project_id, MAIN_SESSION_ID, minutes_after_nine(2))
+        .expect("prompt should succeed");
+
+    let sessions: Vec<u64> = tracker
+        .data()
+        .turns
+        .iter()
+        .map(|turn| turn.session_id)
+        .collect();
+    assert_eq!(sessions, vec![MAIN_SESSION_ID, session_id, MAIN_SESSION_ID]);
+    let running = tracker.running().expect("timer should be running");
+    assert_eq!(running.started_at, minutes_after_nine(0));
+}
+
+#[test]
+fn prompt_switches_the_timer_to_ai_generating() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    tracker
+        .start(project_id, Activity::ActiveTasking, minutes_after_nine(0))
+        .expect("start should succeed");
+
+    tracker
+        .prompt(project_id, MAIN_SESSION_ID, minutes_after_nine(4))
+        .expect("prompt should succeed");
+
+    let running = tracker.running().expect("timer should be running");
+    assert_eq!(running.activity, Activity::AiGenerating);
+    assert_eq!(tracker.data().turns.len(), 1);
+}
+
+#[test]
+fn closed_sessions_cannot_be_prompted() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    let session_id = tracker
+        .add_session(project_id, "Tests")
+        .expect("session should be added");
+
+    tracker
+        .close_session(session_id, minutes_after_nine(5))
+        .expect("close should succeed");
+
+    assert!(tracker.open_sessions(project_id).is_empty());
+    assert_eq!(
+        tracker.prompt(project_id, session_id, minutes_after_nine(6)),
+        Err(TrackerError::UnknownSession(session_id))
+    );
+    assert_eq!(
+        tracker.close_session(session_id, minutes_after_nine(7)),
+        Err(TrackerError::UnknownSession(session_id))
+    );
+}
+
+#[test]
+fn delete_project_removes_its_sessions() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    tracker
+        .add_session(project_id, "Tests")
+        .expect("session should be added");
+
+    tracker
+        .delete_project(project_id)
+        .expect("delete should succeed");
+
+    assert!(tracker.data().sessions.is_empty());
 }

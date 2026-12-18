@@ -85,6 +85,7 @@ where
         "duration",
         "duration_hours",
         "turns",
+        "session_turns",
         "billed_hours",
         "pay_type",
         "hourly_rate",
@@ -112,6 +113,7 @@ where
             format_duration(summary.totals.total()),
             format_decimal_hours(summary.totals.total()),
             summary.turns.to_string(),
+            format_session_turns(&summary),
         ];
         record.extend(pay_columns(&summary, &project.currency));
         csv_writer.write_record(record)?;
@@ -130,6 +132,16 @@ pub fn export_milestones_csv_file(
     let file = File::create(path)?;
 
     write_milestones_csv(data, &Local, now, file)
+}
+
+/// "Main: 5; API terminal: 3". Empty when the milestone had no turns.
+fn format_session_turns(summary: &MilestoneSummary) -> String {
+    summary
+        .session_turns
+        .iter()
+        .map(|session| format!("{}: {}", session.name, session.turns))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// billed_hours, pay_type, hourly_rate, amount and currency; blank for a milestone without pay.

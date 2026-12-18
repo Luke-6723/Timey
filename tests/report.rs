@@ -1,12 +1,12 @@
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use timey::model::{
-    Activity, BilledTime, Milestone, MilestonePay, Project, Rate, RunningTimer, TimeEntry,
-    TrackerData, Turn,
+    Activity, BilledTime, MAIN_SESSION_ID, Milestone, MilestonePay, Project, Rate, RunningTimer,
+    Session, TimeEntry, TrackerData, Turn,
 };
 use timey::report::{
-    ActivityTotals, Period, Segment, earned_between, format_decimal_hours, format_duration,
-    milestone_progress, pay_cents, project_has_pay, project_segments_between, project_totals,
-    project_totals_between, timeline_hours, week_by_day,
+    ActivityTotals, Period, Segment, SessionTurns, earned_between, format_decimal_hours,
+    format_duration, milestone_progress, pay_cents, project_has_pay, project_segments_between,
+    project_totals, project_totals_between, timeline_hours, week_by_day,
 };
 
 fn utc(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
@@ -49,6 +49,8 @@ fn data_with_entries(entries: Vec<TimeEntry>, running: Option<RunningTimer>) -> 
         running,
         next_project_id: 2,
         turns: Vec::new(),
+        sessions: Vec::new(),
+        next_session_id: 1,
         milestones: Vec::new(),
     }
 }
@@ -471,6 +473,7 @@ fn milestone_progress_counts_turns_per_milestone() {
     let turn = |project_id, started_at| Turn {
         project_id,
         started_at,
+        session_id: MAIN_SESSION_ID,
     };
     data.turns = vec![
         turn(0, utc(18, 9, 0)),
@@ -490,4 +493,49 @@ fn milestone_progress_counts_turns_per_milestone() {
     assert_eq!(progress.reached[1].turns, 3);
     assert_eq!(progress.reached[0].turns, 1);
     assert_eq!(progress.in_progress_turns, 1);
+}
+
+#[test]
+fn milestone_progress_splits_turns_by_session() {
+    let mut data = data_with_entries(Vec::new(), None);
+    data.sessions = vec![Session {
+        id: 1,
+        project_id: 0,
+        name: "API terminal".to_string(),
+        closed_at: Some(utc(18, 11, 0)),
+    }];
+    let turn = |session_id, started_at| Turn {
+        project_id: 0,
+        started_at,
+        session_id,
+    };
+    data.turns = vec![
+        turn(1, utc(18, 9, 5)),
+        turn(MAIN_SESSION_ID, utc(18, 9, 10)),
+        turn(1, utc(18, 9, 15)),
+        turn(MAIN_SESSION_ID, utc(18, 10, 30)),
+    ];
+    data.milestones = vec![milestone("First", utc(18, 9, 30), None)];
+
+    let progress = milestone_progress(&data, 0, utc(18, 12, 0));
+
+    let first = &progress.reached[0];
+    assert_eq!(first.turns, 3);
+    assert_eq!(
+        first.session_turns,
+        vec![
+            SessionTurns {
+                session_id: MAIN_SESSION_ID,
+                name: "Main".to_string(),
+                turns: 1,
+            },
+            SessionTurns {
+                session_id: 1,
+                name: "API terminal".to_string(),
+                turns: 2,
+            },
+        ]
+    );
+    assert_eq!(progress.in_progress_turns, 1);
+    assert_eq!(progress.in_progress_session_turns.len(), 1);
 }
