@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use crate::model::{Activity, Project, ProjectId, RunningTimer, TimeEntry, TrackerData};
+use crate::model::{Activity, Milestone, Project, ProjectId, RunningTimer, TimeEntry, TrackerData};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrackerError {
@@ -89,8 +89,58 @@ impl Tracker {
         self.data
             .entries
             .retain(|entry| entry.project_id != project_id);
+        self.data
+            .milestones
+            .retain(|milestone| milestone.project_id != project_id);
 
         Ok(())
+    }
+
+    /// Records a milestone reached now. A blank name becomes "Milestone N", so one key press is enough.
+    pub fn add_milestone(
+        &mut self,
+        project_id: ProjectId,
+        name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        let name = self.milestone_name(project_id, name);
+        self.data.milestones.push(Milestone {
+            project_id,
+            name,
+            reached_at: now,
+        });
+
+        Ok(())
+    }
+
+    /// The activity of the project's most recent finished entry.
+    pub fn last_activity(&self, project_id: ProjectId) -> Option<Activity> {
+        self.data
+            .entries
+            .iter()
+            .filter(|entry| entry.project_id == project_id)
+            .max_by_key(|entry| entry.ended_at)
+            .map(|entry| entry.activity)
+    }
+
+    fn milestone_name(&self, project_id: ProjectId, typed_name: &str) -> String {
+        let trimmed_name = typed_name.trim();
+        if !trimmed_name.is_empty() {
+            return trimmed_name.to_string();
+        }
+
+        let existing_count = self
+            .data
+            .milestones
+            .iter()
+            .filter(|milestone| milestone.project_id == project_id)
+            .count();
+
+        format!("Milestone {}", existing_count + 1)
     }
 
     /// Starts timing `activity` on the project, closing whatever segment was running before.

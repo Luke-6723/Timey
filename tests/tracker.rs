@@ -233,3 +233,87 @@ fn delete_project_removes_its_entries_and_stops_its_timer() {
     assert_eq!(tracker.data().entries.len(), 1);
     assert_eq!(tracker.data().entries[0].project_id, kept_project);
 }
+
+#[test]
+fn add_milestone_records_trimmed_name_and_time() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .add_milestone(project_id, "  Login flow working ", minutes_after_nine(40))
+        .expect("milestone should be added");
+
+    let milestone = &tracker.data().milestones[0];
+    assert_eq!(milestone.name, "Login flow working");
+    assert_eq!(milestone.reached_at, minutes_after_nine(40));
+    assert_eq!(milestone.project_id, project_id);
+}
+
+#[test]
+fn blank_milestone_name_is_numbered_per_project() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    let other_project = tracker
+        .add_project("Helideck")
+        .expect("second project should be added");
+
+    tracker
+        .add_milestone(other_project, "", minutes_after_nine(0))
+        .expect("milestone should be added");
+    tracker
+        .add_milestone(project_id, "", minutes_after_nine(1))
+        .expect("milestone should be added");
+    tracker
+        .add_milestone(project_id, "   ", minutes_after_nine(2))
+        .expect("milestone should be added");
+
+    let names: Vec<&str> = tracker
+        .data()
+        .milestones
+        .iter()
+        .filter(|milestone| milestone.project_id == project_id)
+        .map(|milestone| milestone.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Milestone 1", "Milestone 2"]);
+}
+
+#[test]
+fn add_milestone_to_unknown_project_fails() {
+    let mut tracker = Tracker::default();
+
+    assert_eq!(
+        tracker.add_milestone(3, "Done", minutes_after_nine(0)),
+        Err(TrackerError::UnknownProject(3))
+    );
+}
+
+#[test]
+fn delete_project_removes_its_milestones() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    tracker
+        .add_milestone(project_id, "Done", minutes_after_nine(0))
+        .expect("milestone should be added");
+
+    tracker
+        .delete_project(project_id)
+        .expect("delete should succeed");
+
+    assert!(tracker.data().milestones.is_empty());
+}
+
+#[test]
+fn last_activity_is_the_most_recently_finished_one() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    assert_eq!(tracker.last_activity(project_id), None);
+
+    tracker
+        .start(project_id, Activity::ActiveTasking, minutes_after_nine(0))
+        .expect("start should succeed");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(5))
+        .expect("switch should succeed");
+    tracker.pause(minutes_after_nine(9));
+
+    assert_eq!(
+        tracker.last_activity(project_id),
+        Some(Activity::AiGenerating)
+    );
+}

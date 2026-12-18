@@ -15,3 +15,7 @@ thiserror = "2.0.21"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# egui and wgpu are slow unoptimised; this keeps debug builds responsive.
+[profile.dev.package."*"]
+opt-level = 2

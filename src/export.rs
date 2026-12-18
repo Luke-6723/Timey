@@ -2,7 +2,10 @@ use std::{fmt::Display, fs::File, io::Write, path::Path};
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 
-use crate::{model::TrackerData, report::format_duration};
+use crate::{
+    model::TrackerData,
+    report::{format_decimal_hours, format_duration},
+};
 
 const TIMESTAMP_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
@@ -21,6 +24,7 @@ where
         "start",
         "end",
         "duration",
+        "duration_hours",
         "duration_seconds",
     ])?;
 
@@ -41,6 +45,7 @@ where
             format_timestamp(entry.started_at, timezone),
             format_timestamp(entry.ended_at, timezone),
             format_duration(entry.duration()),
+            format_decimal_hours(entry.duration()),
             entry.duration().num_seconds().to_string(),
         ])?;
     }

@@ -1,6 +1,9 @@
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
-use timey::model::{Activity, Project, RunningTimer, TimeEntry, TrackerData};
-use timey::report::{ActivityTotals, Period, format_duration, project_totals};
+use timey::model::{Activity, Milestone, Project, RunningTimer, TimeEntry, TrackerData};
+use timey::report::{
+    ActivityTotals, Period, Segment, format_decimal_hours, format_duration, milestone_progress,
+    project_segments_between, project_totals, project_totals_between, timeline_hours, week_by_day,
+};
 
 fn utc(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
@@ -37,6 +40,7 @@ fn data_with_entries(entries: Vec<TimeEntry>, running: Option<RunningTimer>) -> 
         entries,
         running,
         next_project_id: 2,
+        milestones: Vec::new(),
     }
 }
 
@@ -150,4 +154,185 @@ fn this_week_starts_at_monday_local_midnight() {
 #[test]
 fn all_time_has_no_start() {
     assert_eq!(Period::AllTime.start(&utc(16, 8, 0)), None);
+}
+
+#[test]
+fn decimal_hours_round_to_two_places() {
+    assert_eq!(format_decimal_hours(TimeDelta::minutes(30)), "0.50");
+    assert_eq!(format_decimal_hours(TimeDelta::minutes(62)), "1.03");
+    assert_eq!(format_decimal_hours(TimeDelta::hours(8)), "8.00");
+    assert_eq!(format_decimal_hours(TimeDelta::zero()), "0.00");
+}
+
+#[test]
+fn split_percentages_add_up_to_one_hundred() {
+    let totals = ActivityTotals {
+        active_tasking: TimeDelta::seconds(2),
+        ai_generating: TimeDelta::seconds(1),
+    };
+
+    assert_eq!(totals.split_percentages(), Some((67, 33)));
+    assert_eq!(ActivityTotals::default().split_percentages(), None);
+}
+
+#[test]
+fn project_totals_between_cut_entries_at_both_ends() {
+    let data = data_with_entries(
+        vec![entry(
+            0,
+            Activity::ActiveTasking,
+            utc(18, 9, 0),
+            utc(18, 11, 0),
+        )],
+        None,
+    );
+
+    let totals = project_totals_between(
+        &data,
+        0,
+        Some(utc(18, 9, 30)),
+        utc(18, 10, 0),
+        utc(18, 12, 0),
+    );
+
+    assert_eq!(totals.active_tasking, TimeDelta::minutes(30));
+}
+
+#[test]
+fn milestone_progress_times_each_milestone_from_the_previous_one() {
+    let mut data = data_with_entries(
+        vec![
+            entry(0, Activity::ActiveTasking, utc(18, 9, 0), utc(18, 9, 40)),
+            entry(0, Activity::AiGenerating, utc(18, 9, 40), utc(18, 10, 0)),
+            entry(0, Activity::ActiveTasking, utc(18, 10, 0), utc(18, 10, 30)),
+        ],
+        Some(RunningTimer {
+            project_id: 0,
+            activity: Activity::AiGenerating,
+            started_at: utc(18, 10, 30),
+        }),
+    );
+    data.milestones = vec![
+        Milestone {
+            project_id: 0,
+            name: "Second".to_string(),
+            reached_at: utc(18, 10, 15),
+        },
+        Milestone {
+            project_id: 0,
+            name: "First".to_string(),
+            reached_at: utc(18, 9, 30),
+        },
+        Milestone {
+            project_id: 1,
+            name: "Other project".to_string(),
+            reached_at: utc(18, 9, 45),
+        },
+    ];
+
+    let progress = milestone_progress(&data, 0, utc(18, 10, 40));
+
+    let names: Vec<&str> = progress
+        .reached
+        .iter()
+        .map(|summary| summary.milestone.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Second", "First"]);
+    assert_eq!(
+        progress.latest().map(|milestone| milestone.name.as_str()),
+        Some("Second")
+    );
+    assert_eq!(
+        progress.reached[1].totals,
+        ActivityTotals {
+            active_tasking: TimeDelta::minutes(30),
+            ai_generating: TimeDelta::zero(),
+        }
+    );
+    assert_eq!(
+        progress.reached[0].totals,
+        ActivityTotals {
+            active_tasking: TimeDelta::minutes(25),
+            ai_generating: TimeDelta::minutes(20),
+        }
+    );
+    assert_eq!(
+        progress.in_progress,
+        ActivityTotals {
+            active_tasking: TimeDelta::minutes(15),
+            ai_generating: TimeDelta::minutes(10),
+        }
+    );
+}
+
+#[test]
+fn milestone_progress_without_milestones_counts_everything_as_in_progress() {
+    let data = data_with_entries(
+        vec![entry(
+            0,
+            Activity::ActiveTasking,
+            utc(18, 9, 0),
+            utc(18, 9, 20),
+        )],
+        None,
+    );
+
+    let progress = milestone_progress(&data, 0, utc(18, 12, 0));
+
+    assert!(progress.reached.is_empty());
+    assert_eq!(progress.in_progress.active_tasking, TimeDelta::minutes(20));
+}
+
+#[test]
+fn week_by_day_splits_all_projects_by_local_day() {
+    let data = data_with_entries(
+        vec![
+            entry(0, Activity::ActiveTasking, utc(14, 9, 0), utc(14, 10, 0)),
+            entry(1, Activity::AiGenerating, utc(14, 11, 0), utc(14, 11, 30)),
+            entry(0, Activity::ActiveTasking, utc(16, 23, 30), utc(17, 0, 30)),
+        ],
+        None,
+    );
+    let friday_noon = utc(18, 12, 0).with_timezone(&Utc);
+
+    let days = week_by_day(&data, &friday_noon);
+
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[0].totals.active_tasking, TimeDelta::hours(1));
+    assert_eq!(days[0].totals.ai_generating, TimeDelta::minutes(30));
+    assert_eq!(days[2].totals.active_tasking, TimeDelta::minutes(30));
+    assert_eq!(days[3].totals.active_tasking, TimeDelta::minutes(30));
+    assert_eq!(days[6].totals, ActivityTotals::default());
+}
+
+#[test]
+fn project_segments_between_are_cut_to_the_range_and_sorted() {
+    let data = data_with_entries(
+        vec![
+            entry(0, Activity::AiGenerating, utc(18, 10, 0), utc(18, 10, 30)),
+            entry(0, Activity::ActiveTasking, utc(17, 23, 0), utc(18, 1, 0)),
+        ],
+        None,
+    );
+
+    let segments = project_segments_between(&data, 0, utc(18, 0, 0), utc(19, 0, 0), utc(18, 12, 0));
+
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].started_at, utc(18, 0, 0));
+    assert_eq!(segments[0].ended_at, utc(18, 1, 0));
+    assert_eq!(segments[1].activity, Activity::AiGenerating);
+}
+
+#[test]
+fn timeline_hours_default_to_working_day_and_widen_to_fit() {
+    let day_start = utc(18, 0, 0);
+    let late_segment = Segment {
+        activity: Activity::ActiveTasking,
+        started_at: utc(18, 7, 30),
+        ended_at: utc(18, 19, 10),
+    };
+
+    assert_eq!(timeline_hours(day_start, &[], &[]), (9, 18));
+    assert_eq!(timeline_hours(day_start, &[late_segment], &[]), (7, 20));
+    assert_eq!(timeline_hours(day_start, &[], &[utc(18, 21, 0)]), (9, 21));
 }

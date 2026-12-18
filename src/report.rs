@@ -1,6 +1,6 @@
-use chrono::{DateTime, Datelike, Days, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 
-use crate::model::{Activity, ProjectId, TrackerData};
+use crate::model::{Activity, Milestone, ProjectId, TrackerData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Period {
@@ -24,11 +24,8 @@ impl Period {
     /// `None` means the period has no start.
     pub fn start<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
         match self {
-            Period::Today => Some(start_of_day(now, 0)),
-            Period::ThisWeek => {
-                let days_since_monday = u64::from(now.weekday().num_days_from_monday());
-                Some(start_of_day(now, days_since_monday))
-            }
+            Period::Today => Some(start_of_today(now)),
+            Period::ThisWeek => Some(day_start(&now.timezone(), week_start_date(now))),
             Period::AllTime => None,
         }
     }
@@ -45,12 +42,60 @@ impl ActivityTotals {
         self.active_tasking + self.ai_generating
     }
 
+    /// Each activity's share of the total as (active, AI), rounded so the two add up to 100.
+    pub fn split_percentages(&self) -> Option<(i64, i64)> {
+        let total_seconds = self.total().num_seconds();
+        if total_seconds <= 0 {
+            return None;
+        }
+
+        let active_percent =
+            (self.active_tasking.num_seconds() * 100 + total_seconds / 2) / total_seconds;
+
+        Some((active_percent, 100 - active_percent))
+    }
+
     fn add(&mut self, activity: Activity, duration: TimeDelta) {
         match activity {
             Activity::ActiveTasking => self.active_tasking += duration,
             Activity::AiGenerating => self.ai_generating += duration,
         }
     }
+}
+
+/// A stretch of time spent on one activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub activity: Activity,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneSummary<'a> {
+    pub milestone: &'a Milestone,
+    /// Time spent since the previous milestone, or since the start for the first one.
+    pub totals: ActivityTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneProgress<'a> {
+    /// Newest first.
+    pub reached: Vec<MilestoneSummary<'a>>,
+    /// Time since the latest milestone, or since the start when there is none.
+    pub in_progress: ActivityTotals,
+}
+
+impl<'a> MilestoneProgress<'a> {
+    pub fn latest(&self) -> Option<&'a Milestone> {
+        self.reached.first().map(|summary| summary.milestone)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayTotals {
+    pub date: NaiveDate,
+    pub totals: ActivityTotals,
 }
 
 /// Time spent on a project since `since`, including the running timer up to `now`.
@@ -60,27 +105,114 @@ pub fn project_totals(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> ActivityTotals {
-    let mut totals = ActivityTotals::default();
+    project_totals_between(data, project_id, since, now, now)
+}
 
-    let project_entries = data
-        .entries
+/// Time spent on a project inside `from..to`. A running timer counts as ending at `now`.
+pub fn project_totals_between(
+    data: &TrackerData,
+    project_id: ProjectId,
+    from: Option<DateTime<Utc>>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> ActivityTotals {
+    totals_between(&segments(data, &|id| id == project_id, now), from, to)
+}
+
+/// A project's segments that overlap `from..to`, cut to that range, oldest first.
+pub fn project_segments_between(
+    data: &TrackerData,
+    project_id: ProjectId,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Vec<Segment> {
+    let mut clipped: Vec<Segment> = segments(data, &|id| id == project_id, now)
+        .into_iter()
+        .filter_map(|segment| clip(segment, from, to))
+        .collect();
+    clipped.sort_by_key(|segment| segment.started_at);
+
+    clipped
+}
+
+/// How long each of a project's milestones took, and the time since the latest one.
+pub fn milestone_progress(
+    data: &TrackerData,
+    project_id: ProjectId,
+    now: DateTime<Utc>,
+) -> MilestoneProgress<'_> {
+    let mut milestones: Vec<&Milestone> = data
+        .milestones
         .iter()
-        .filter(|entry| entry.project_id == project_id);
-    for entry in project_entries {
-        totals.add(
-            entry.activity,
-            time_since(entry.started_at, entry.ended_at, since),
-        );
+        .filter(|milestone| milestone.project_id == project_id)
+        .collect();
+    milestones.sort_by_key(|milestone| milestone.reached_at);
+
+    let project_segments = segments(data, &|id| id == project_id, now);
+    let mut reached = Vec::new();
+    let mut previous_reached_at = None;
+    for milestone in milestones {
+        let totals = totals_between(&project_segments, previous_reached_at, milestone.reached_at);
+        reached.push(MilestoneSummary { milestone, totals });
+        previous_reached_at = Some(milestone.reached_at);
     }
 
-    let running_on_project = data
-        .running
-        .filter(|running| running.project_id == project_id);
-    if let Some(running) = running_on_project {
-        totals.add(running.activity, time_since(running.started_at, now, since));
+    let in_progress = totals_between(&project_segments, previous_reached_at, now);
+    reached.reverse();
+
+    MilestoneProgress {
+        reached,
+        in_progress,
+    }
+}
+
+/// Monday to Sunday of the week containing `now`, across all projects.
+pub fn week_by_day<Tz: TimeZone>(data: &TrackerData, now: &DateTime<Tz>) -> Vec<DayTotals> {
+    let timezone = now.timezone();
+    let now_utc = now.with_timezone(&Utc);
+    let all_segments = segments(data, &|_| true, now_utc);
+    let monday = week_start_date(now);
+
+    (0..7)
+        .map(|offset| {
+            let date = monday + Days::new(offset);
+            let from = day_start(&timezone, date);
+            let to = day_start(&timezone, date + Days::new(1));
+            DayTotals {
+                date,
+                totals: totals_between(&all_segments, Some(from), to),
+            }
+        })
+        .collect()
+}
+
+/// The hours after `day_start` a day timeline should cover: at least 09:00 to 18:00,
+/// widened to whole hours so every segment and milestone fits.
+pub fn timeline_hours(
+    day_start: DateTime<Utc>,
+    segments: &[Segment],
+    milestones: &[DateTime<Utc>],
+) -> (i64, i64) {
+    let mut first_hour = 9;
+    let mut last_hour = 18;
+
+    let segment_bounds = segments
+        .iter()
+        .map(|segment| (segment.started_at, segment.ended_at));
+    let milestone_bounds = milestones
+        .iter()
+        .map(|reached_at| (*reached_at, *reached_at));
+    for (started_at, ended_at) in segment_bounds.chain(milestone_bounds) {
+        first_hour = first_hour.min((started_at - day_start).num_hours());
+        last_hour = last_hour.max(hours_rounded_up(ended_at - day_start));
     }
 
-    totals
+    (first_hour.max(0), last_hour.min(24))
+}
+
+pub fn start_of_today<Tz: TimeZone>(now: &DateTime<Tz>) -> DateTime<Utc> {
+    day_start(&now.timezone(), now.date_naive())
 }
 
 pub fn format_duration(duration: TimeDelta) -> String {
@@ -92,29 +224,91 @@ pub fn format_duration(duration: TimeDelta) -> String {
     format!("{hours}:{minutes:02}:{seconds:02}")
 }
 
-fn time_since(
-    started_at: DateTime<Utc>,
-    ended_at: DateTime<Utc>,
-    since: Option<DateTime<Utc>>,
-) -> TimeDelta {
-    let counted_from = match since {
-        Some(since) if since > started_at => since,
-        _ => started_at,
-    };
+/// Hours as a decimal rounded to two places, for timesheets: 30 minutes is "0.50".
+pub fn format_decimal_hours(duration: TimeDelta) -> String {
+    let total_seconds = duration.num_seconds().max(0);
+    let hundredths_of_hour = (total_seconds * 100 + 1800) / 3600;
 
-    if ended_at <= counted_from {
-        return TimeDelta::zero();
-    }
-
-    ended_at - counted_from
+    format!(
+        "{}.{:02}",
+        hundredths_of_hour / 100,
+        hundredths_of_hour % 100
+    )
 }
 
-fn start_of_day<Tz: TimeZone>(now: &DateTime<Tz>, days_back: u64) -> DateTime<Utc> {
-    let timezone = now.timezone();
-    let midnight = (now.date_naive() - Days::new(days_back)).and_time(NaiveTime::MIN);
+/// Finished entries plus the running timer, which ends at `now`.
+fn segments(
+    data: &TrackerData,
+    includes_project: &dyn Fn(ProjectId) -> bool,
+    now: DateTime<Utc>,
+) -> Vec<Segment> {
+    let finished = data
+        .entries
+        .iter()
+        .filter(|entry| includes_project(entry.project_id))
+        .map(|entry| Segment {
+            activity: entry.activity,
+            started_at: entry.started_at,
+            ended_at: entry.ended_at,
+        });
+    let running = data
+        .running
+        .filter(|running| includes_project(running.project_id))
+        .map(|running| Segment {
+            activity: running.activity,
+            started_at: running.started_at,
+            ended_at: now,
+        });
+
+    finished.chain(running).collect()
+}
+
+fn totals_between(
+    segments: &[Segment],
+    from: Option<DateTime<Utc>>,
+    to: DateTime<Utc>,
+) -> ActivityTotals {
+    let from = from.unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let mut totals = ActivityTotals::default();
+
+    for segment in segments {
+        if let Some(clipped) = clip(*segment, from, to) {
+            totals.add(clipped.activity, clipped.ended_at - clipped.started_at);
+        }
+    }
+
+    totals
+}
+
+fn clip(segment: Segment, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Segment> {
+    let started_at = segment.started_at.max(from);
+    let ended_at = segment.ended_at.min(to);
+    if ended_at <= started_at {
+        return None;
+    }
+
+    Some(Segment {
+        activity: segment.activity,
+        started_at,
+        ended_at,
+    })
+}
+
+fn hours_rounded_up(duration: TimeDelta) -> i64 {
+    (duration.num_seconds() + 3599).div_euclid(3600)
+}
+
+fn week_start_date<Tz: TimeZone>(now: &DateTime<Tz>) -> NaiveDate {
+    let days_since_monday = u64::from(now.weekday().num_days_from_monday());
+
+    now.date_naive() - Days::new(days_since_monday)
+}
+
+fn day_start<Tz: TimeZone>(timezone: &Tz, date: NaiveDate) -> DateTime<Utc> {
+    let midnight = date.and_time(NaiveTime::MIN);
 
     // In zones where a DST change skips midnight, the day starts an hour later.
-    let day_start = timezone
+    let local_start = timezone
         .from_local_datetime(&midnight)
         .earliest()
         .or_else(|| {
@@ -123,8 +317,8 @@ fn start_of_day<Tz: TimeZone>(now: &DateTime<Tz>, days_back: u64) -> DateTime<Ut
                 .earliest()
         });
 
-    match day_start {
-        Some(day_start) => day_start.with_timezone(&Utc),
-        None => now.with_timezone(&Utc),
+    match local_start {
+        Some(start) => start.with_timezone(&Utc),
+        None => midnight.and_utc(),
     }
 }
