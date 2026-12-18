@@ -27,6 +27,7 @@ fn main() -> eframe::Result {
             .with_title("Timey")
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([380.0, 560.0]),
+        centered: true,
         ..Default::default()
     };
 

@@ -278,7 +278,7 @@ pub fn period_picker(ui: &mut Ui, period: &mut Period) {
             ui.style_mut().visuals.widgets.inactive.weak_bg_fill = SURFACE_RAISED;
 
             ui.horizontal(|ui| {
-                for option in Period::ALL {
+                for option in periods_in_reading_order(ui) {
                     let button = Button::selectable(*period == option, option.label());
                     if ui.add(button).clicked() {
                         *period = option;
@@ -286,6 +286,17 @@ pub fn period_picker(ui: &mut Ui, period: &mut Period) {
                 }
             });
         });
+}
+
+/// Inside a right-to-left row the first button added lands on the right, so the
+/// options are added in reverse to still read Today, This week, All time.
+fn periods_in_reading_order(ui: &Ui) -> Vec<Period> {
+    let mut periods = Period::ALL.to_vec();
+    if ui.layout().prefer_right_to_left() {
+        periods.reverse();
+    }
+
+    periods
 }
 
 /// Keyboard shortcut text shown at the right of a button.
