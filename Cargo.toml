@@ -2,6 +2,12 @@
 name = "timey"
 version = "0.1.0"
 edition = "2024"
+description = "Desktop time tracker that splits project time into active work and AI generating time"
+license = "MIT"
+repository = "https://github.com/Luke-6723/Timey"
+readme = "README.md"
+keywords = ["time-tracker", "productivity", "egui", "ai"]
+categories = ["gui"]
 
 [dependencies]
 chrono = { version = "0.4.46", features = ["serde"] }
