@@ -1,7 +1,7 @@
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
 use timey::model::{
     Activity, BilledTime, Milestone, MilestonePay, Project, Rate, RunningTimer, TimeEntry,
-    TrackerData,
+    TrackerData, Turn,
 };
 use timey::report::{
     ActivityTotals, Period, Segment, earned_between, format_decimal_hours, format_duration,
@@ -48,6 +48,7 @@ fn data_with_entries(entries: Vec<TimeEntry>, running: Option<RunningTimer>) -> 
         entries,
         running,
         next_project_id: 2,
+        turns: Vec::new(),
         milestones: Vec::new(),
     }
 }
@@ -462,4 +463,31 @@ fn project_has_pay_checks_default_rate_and_milestones() {
 
     assert!(project_has_pay(&data, 0));
     assert!(project_has_pay(&data, 1));
+}
+
+#[test]
+fn milestone_progress_counts_turns_per_milestone() {
+    let mut data = data_with_entries(Vec::new(), None);
+    let turn = |project_id, started_at| Turn {
+        project_id,
+        started_at,
+    };
+    data.turns = vec![
+        turn(0, utc(18, 9, 0)),
+        turn(0, utc(18, 9, 20)),
+        turn(1, utc(18, 9, 25)),
+        turn(0, utc(18, 9, 30)),
+        turn(0, utc(18, 10, 5)),
+        turn(0, utc(18, 11, 0)),
+    ];
+    data.milestones = vec![
+        milestone("First", utc(18, 9, 30), None),
+        milestone("Second", utc(18, 10, 30), None),
+    ];
+
+    let progress = milestone_progress(&data, 0, utc(18, 12, 0));
+
+    assert_eq!(progress.reached[1].turns, 3);
+    assert_eq!(progress.reached[0].turns, 1);
+    assert_eq!(progress.in_progress_turns, 1);
 }

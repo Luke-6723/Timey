@@ -25,6 +25,7 @@ fn sample_data() -> TrackerData {
             started_at: now(),
         }),
         next_project_id: 1,
+        turns: Vec::new(),
         milestones: Vec::new(),
     }
 }

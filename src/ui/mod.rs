@@ -395,11 +395,12 @@ impl TimeyApp {
             return;
         }
 
-        let activity = self
-            .tracker
-            .last_activity(project_id)
-            .unwrap_or(Activity::ActiveTasking);
-        self.start_activity(project_id, activity, now);
+        if let Err(error) = self.tracker.resume(project_id, now) {
+            self.show_error(error.to_string());
+            return;
+        }
+
+        self.persist();
     }
 
     fn stop_timer_on_exit(&mut self, now: DateTime<Utc>) {

@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use crate::model::{
     Activity, DEFAULT_CURRENCY, Milestone, MilestonePay, Project, ProjectId, Rate, RunningTimer,
-    TimeEntry, TrackerData,
+    TimeEntry, TrackerData, Turn,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -121,6 +121,7 @@ impl Tracker {
         self.data
             .milestones
             .retain(|milestone| milestone.project_id != project_id);
+        self.data.turns.retain(|turn| turn.project_id != project_id);
 
         Ok(())
     }
@@ -175,31 +176,36 @@ impl Tracker {
     }
 
     /// Starts timing `activity` on the project, closing whatever segment was running before.
+    /// Starting AI Generating from anything else counts as a new turn.
     pub fn start(
         &mut self,
         project_id: ProjectId,
         activity: Activity,
         now: DateTime<Utc>,
     ) -> Result<(), TrackerError> {
-        if self.project(project_id).is_none() {
-            return Err(TrackerError::UnknownProject(project_id));
+        let has_started = self.begin(project_id, activity, now)?;
+        if has_started && activity == Activity::AiGenerating {
+            self.data.turns.push(Turn {
+                project_id,
+                started_at: now,
+            });
         }
-
-        let is_already_running = self.data.running.is_some_and(|running| {
-            running.project_id == project_id && running.activity == activity
-        });
-        if is_already_running {
-            return Ok(());
-        }
-
-        self.pause(now);
-        self.data.running = Some(RunningTimer {
-            project_id,
-            activity,
-            started_at: now,
-        });
 
         Ok(())
+    }
+
+    /// Carries on with the project's last activity after a pause. Resuming AI Generating
+    /// continues the same turn rather than starting a new one.
+    pub fn resume(
+        &mut self,
+        project_id: ProjectId,
+        now: DateTime<Utc>,
+    ) -> Result<(), TrackerError> {
+        let activity = self
+            .last_activity(project_id)
+            .unwrap_or(Activity::ActiveTasking);
+
+        self.begin(project_id, activity, now).map(|_| ())
     }
 
     pub fn pause(&mut self, now: DateTime<Utc>) {
@@ -217,6 +223,34 @@ impl Tracker {
             started_at: running.started_at,
             ended_at: now,
         });
+    }
+
+    /// Returns whether a new segment started; false when that activity was already running.
+    fn begin(
+        &mut self,
+        project_id: ProjectId,
+        activity: Activity,
+        now: DateTime<Utc>,
+    ) -> Result<bool, TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        let is_already_running = self.data.running.is_some_and(|running| {
+            running.project_id == project_id && running.activity == activity
+        });
+        if is_already_running {
+            return Ok(false);
+        }
+
+        self.pause(now);
+        self.data.running = Some(RunningTimer {
+            project_id,
+            activity,
+            started_at: now,
+        });
+
+        Ok(true)
     }
 
     fn validated_project_name(

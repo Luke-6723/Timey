@@ -84,6 +84,7 @@ where
         "reached",
         "duration",
         "duration_hours",
+        "turns",
         "billed_hours",
         "pay_type",
         "hourly_rate",
@@ -110,6 +111,7 @@ where
             format_timestamp(summary.milestone.reached_at, timezone),
             format_duration(summary.totals.total()),
             format_decimal_hours(summary.totals.total()),
+            summary.turns.to_string(),
         ];
         record.extend(pay_columns(&summary, &project.currency));
         csv_writer.write_record(record)?;

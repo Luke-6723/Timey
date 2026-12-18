@@ -78,6 +78,8 @@ pub struct MilestoneSummary<'a> {
     pub totals: ActivityTotals,
     /// What the milestone paid, in cents, when it has pay set.
     pub pay_cents: Option<i64>,
+    /// Prompts sent since the previous milestone.
+    pub turns: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +88,8 @@ pub struct MilestoneProgress<'a> {
     pub reached: Vec<MilestoneSummary<'a>>,
     /// Time since the latest milestone, or since the start when there is none.
     pub in_progress: ActivityTotals,
+    /// Prompts sent since the latest milestone.
+    pub in_progress_turns: usize,
 }
 
 impl<'a> MilestoneProgress<'a> {
@@ -158,25 +162,35 @@ pub fn milestone_progress(
     milestones.sort_by_key(|milestone| milestone.reached_at);
 
     let project_segments = segments(data, &|id| id == project_id, now);
+    let turn_times: Vec<DateTime<Utc>> = data
+        .turns
+        .iter()
+        .filter(|turn| turn.project_id == project_id)
+        .map(|turn| turn.started_at)
+        .collect();
     let mut reached = Vec::new();
     let mut previous_reached_at = None;
     for milestone in milestones {
         let totals = totals_between(&project_segments, previous_reached_at, milestone.reached_at);
         let pay_cents = milestone.pay.map(|pay| pay_cents(pay, totals));
+        let turns = turns_between(&turn_times, previous_reached_at, Some(milestone.reached_at));
         reached.push(MilestoneSummary {
             milestone,
             totals,
             pay_cents,
+            turns,
         });
         previous_reached_at = Some(milestone.reached_at);
     }
 
     let in_progress = totals_between(&project_segments, previous_reached_at, now);
+    let in_progress_turns = turns_between(&turn_times, previous_reached_at, None);
     reached.reverse();
 
     MilestoneProgress {
         reached,
         in_progress,
+        in_progress_turns,
     }
 }
 
@@ -358,6 +372,19 @@ fn totals_between(
     }
 
     totals
+}
+
+/// Turns started after `after` and no later than `until`; an open end counts everything.
+fn turns_between(
+    turn_times: &[DateTime<Utc>],
+    after: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
+) -> usize {
+    turn_times
+        .iter()
+        .filter(|started_at| after.is_none_or(|after| **started_at > after))
+        .filter(|started_at| until.is_none_or(|until| **started_at <= until))
+        .count()
 }
 
 fn clip(segment: Segment, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Segment> {

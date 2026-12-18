@@ -375,3 +375,90 @@ fn add_milestone_keeps_its_pay() {
 
     assert_eq!(tracker.data().milestones[0].pay, Some(pay));
 }
+
+#[test]
+fn switching_to_ai_generating_from_active_tasking_records_a_turn() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .start(project_id, Activity::ActiveTasking, minutes_after_nine(0))
+        .expect("start should succeed");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(5))
+        .expect("switch should succeed");
+
+    let turns = &tracker.data().turns;
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].project_id, project_id);
+    assert_eq!(turns[0].started_at, minutes_after_nine(5));
+}
+
+#[test]
+fn starting_ai_generating_from_idle_records_a_turn() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+
+    assert_eq!(tracker.data().turns.len(), 1);
+}
+
+#[test]
+fn pressing_ai_generating_while_generating_adds_no_turn() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(2))
+        .expect("repeat start should succeed");
+
+    assert_eq!(tracker.data().turns.len(), 1);
+}
+
+#[test]
+fn resuming_ai_generating_after_a_pause_continues_the_same_turn() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+    tracker.pause(minutes_after_nine(3));
+
+    tracker
+        .resume(project_id, minutes_after_nine(10))
+        .expect("resume should succeed");
+
+    let running = tracker.running().expect("timer should be running");
+    assert_eq!(running.activity, Activity::AiGenerating);
+    assert_eq!(running.started_at, minutes_after_nine(10));
+    assert_eq!(tracker.data().turns.len(), 1);
+}
+
+#[test]
+fn resume_without_history_starts_active_tasking() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .resume(project_id, minutes_after_nine(0))
+        .expect("resume should succeed");
+
+    let running = tracker.running().expect("timer should be running");
+    assert_eq!(running.activity, Activity::ActiveTasking);
+    assert!(tracker.data().turns.is_empty());
+}
+
+#[test]
+fn delete_project_removes_its_turns() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    tracker
+        .start(project_id, Activity::AiGenerating, minutes_after_nine(0))
+        .expect("start should succeed");
+
+    tracker
+        .delete_project(project_id)
+        .expect("delete should succeed");
+
+    assert!(tracker.data().turns.is_empty());
+}

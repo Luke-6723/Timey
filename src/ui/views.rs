@@ -275,7 +275,11 @@ fn in_progress_card(
         ui.add_space(SPACE_SM);
         split_bar(ui, totals, ui.available_width(), 6.0);
         ui.add_space(SPACE_XS);
-        ui.label(small_secondary(&activity_breakdown(totals)));
+        ui.label(small_secondary(&format!(
+            "{} so far · {}",
+            turns_label(progress.in_progress_turns),
+            activity_breakdown(totals)
+        )));
     });
 }
 
@@ -358,7 +362,11 @@ fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, currency: &str, now: D
 
     ui.horizontal(|ui| {
         ui.add_space(indent);
-        let breakdown = activity_breakdown(summary.totals);
+        let breakdown = format!(
+            "{} · {}",
+            turns_label(summary.turns),
+            activity_breakdown(summary.totals)
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(small_secondary(&breakdown));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -433,6 +441,14 @@ fn stat_tile(ui: &mut Ui, tile: &Tile) {
         ui.add(Label::new(mono(&tile.value, 24.0)).truncate());
         ui.label(small_secondary(&tile.caption));
     });
+}
+
+fn turns_label(count: usize) -> String {
+    if count == 1 {
+        return "1 turn".to_string();
+    }
+
+    format!("{count} turns")
 }
 
 fn paid_milestones_caption(count: usize) -> String {

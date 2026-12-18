@@ -94,6 +94,13 @@ pub struct Milestone {
     pub pay: Option<MilestonePay>,
 }
 
+/// One prompt to the AI: recorded when AI Generating starts from Active Tasking or from idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub project_id: ProjectId,
+    pub started_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningTimer {
     pub project_id: ProjectId,
@@ -119,6 +126,7 @@ pub struct TrackerData {
     pub running: Option<RunningTimer>,
     pub next_project_id: ProjectId,
     pub milestones: Vec<Milestone>,
+    pub turns: Vec<Turn>,
 }
 
 fn default_currency() -> String {
