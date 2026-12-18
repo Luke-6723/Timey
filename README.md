@@ -46,6 +46,19 @@ to see how long each one took and how that time was split.
 
 Shortcuts are ignored while you are typing in a text field or a dialog is open.
 
+## Download
+
+Windows builds come from GitHub Actions:
+
+- Tagged versions are published on the
+  [Releases page](https://github.com/Luke-6723/Timey/releases).
+- The latest build from `master` is attached to the newest
+  [CI run](https://github.com/Luke-6723/Timey/actions/workflows/ci.yml) as
+  `timey-windows-x64`. You need to be signed in to GitHub to download it.
+
+The exe is not code-signed, so Windows SmartScreen may warn the first time you run
+it. Choose **More info**, then **Run anyway**.
+
 ## Build and run
 
 You need a recent stable [Rust toolchain](https://rustup.rs/).
@@ -57,6 +70,10 @@ cargo run --release
 ```
 
 Run the tests with `cargo test`.
+
+CI runs fmt, clippy and the tests on Windows for every push and pull request, then
+builds the release exe. Pushing a tag such as `v0.1.0` also publishes that exe as a
+GitHub release.
 
 Timey is built and tested on Windows. It uses cross-platform libraries and should
 also build on macOS and Linux, but that has not been tested yet.
