@@ -1,0 +1,161 @@
+use chrono::{DateTime, Utc};
+use thiserror::Error;
+
+use crate::model::{Activity, Project, ProjectId, RunningTimer, TimeEntry, TrackerData};
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum TrackerError {
+    #[error("Project name cannot be empty")]
+    EmptyProjectName,
+    #[error("A project named \"{0}\" already exists")]
+    DuplicateProjectName(String),
+    #[error("Project {0} does not exist")]
+    UnknownProject(ProjectId),
+}
+
+#[derive(Debug, Default)]
+pub struct Tracker {
+    data: TrackerData,
+}
+
+impl Tracker {
+    pub fn new(data: TrackerData) -> Self {
+        Self { data }
+    }
+
+    pub fn data(&self) -> &TrackerData {
+        &self.data
+    }
+
+    pub fn running(&self) -> Option<RunningTimer> {
+        self.data.running
+    }
+
+    pub fn project(&self, project_id: ProjectId) -> Option<&Project> {
+        self.data
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)
+    }
+
+    pub fn add_project(&mut self, name: &str) -> Result<ProjectId, TrackerError> {
+        let name = self.validated_project_name(name, None)?;
+        let project_id = self.data.next_project_id;
+
+        self.data.next_project_id += 1;
+        self.data.projects.push(Project {
+            id: project_id,
+            name,
+        });
+
+        Ok(project_id)
+    }
+
+    pub fn rename_project(
+        &mut self,
+        project_id: ProjectId,
+        name: &str,
+    ) -> Result<(), TrackerError> {
+        let name = self.validated_project_name(name, Some(project_id))?;
+        let project = self
+            .data
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id)
+            .ok_or(TrackerError::UnknownProject(project_id))?;
+
+        project.name = name;
+
+        Ok(())
+    }
+
+    /// Removes the project and all of its time, including a timer running on it.
+    pub fn delete_project(&mut self, project_id: ProjectId) -> Result<(), TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        let is_running_on_project = self
+            .data
+            .running
+            .is_some_and(|running| running.project_id == project_id);
+        if is_running_on_project {
+            self.data.running = None;
+        }
+
+        self.data
+            .projects
+            .retain(|project| project.id != project_id);
+        self.data
+            .entries
+            .retain(|entry| entry.project_id != project_id);
+
+        Ok(())
+    }
+
+    /// Starts timing `activity` on the project, closing whatever segment was running before.
+    pub fn start(
+        &mut self,
+        project_id: ProjectId,
+        activity: Activity,
+        now: DateTime<Utc>,
+    ) -> Result<(), TrackerError> {
+        if self.project(project_id).is_none() {
+            return Err(TrackerError::UnknownProject(project_id));
+        }
+
+        let is_already_running = self.data.running.is_some_and(|running| {
+            running.project_id == project_id && running.activity == activity
+        });
+        if is_already_running {
+            return Ok(());
+        }
+
+        self.pause(now);
+        self.data.running = Some(RunningTimer {
+            project_id,
+            activity,
+            started_at: now,
+        });
+
+        Ok(())
+    }
+
+    pub fn pause(&mut self, now: DateTime<Utc>) {
+        let Some(running) = self.data.running.take() else {
+            return;
+        };
+
+        if now <= running.started_at {
+            return;
+        }
+
+        self.data.entries.push(TimeEntry {
+            project_id: running.project_id,
+            activity: running.activity,
+            started_at: running.started_at,
+            ended_at: now,
+        });
+    }
+
+    fn validated_project_name(
+        &self,
+        name: &str,
+        renaming_project: Option<ProjectId>,
+    ) -> Result<String, TrackerError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(TrackerError::EmptyProjectName);
+        }
+
+        let lowercase_name = trimmed_name.to_lowercase();
+        let is_taken = self.data.projects.iter().any(|project| {
+            Some(project.id) != renaming_project && project.name.to_lowercase() == lowercase_name
+        });
+        if is_taken {
+            return Err(TrackerError::DuplicateProjectName(trimmed_name.to_string()));
+        }
+
+        Ok(trimmed_name.to_string())
+    }
+}
