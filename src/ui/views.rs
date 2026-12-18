@@ -1,14 +1,16 @@
 //! The tabbed views beside the tracker: Milestones, Overview and Reports.
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
-use eframe::egui::{Align, Frame, Grid, Label, Layout, Margin, RichText, ScrollArea, Stroke, Ui};
+use eframe::egui::{
+    Align, Color32, Frame, Grid, Label, Layout, Margin, RichText, ScrollArea, Stroke, Ui,
+};
 
 use super::{
     TimeyApp, View,
     charts::{self, Timeline},
     theme::{
         ACTIVE_TASKING, AI_GENERATING, BORDER_SUBTLE, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS,
-        WARNING, semibold,
+        TEXT_PRIMARY, WARNING, semibold,
     },
     widgets::{
         card, flag_icon, mono, period_picker, secondary, section_heading, small_secondary,
@@ -16,11 +18,13 @@ use super::{
     },
 };
 use crate::{
-    model::ProjectId,
+    model::{BilledTime, MilestonePay, Project, ProjectId, Rate, TrackerData},
+    money::format_money,
     report::{
-        ActivityTotals, MilestoneProgress, MilestoneSummary, format_decimal_hours, format_duration,
-        milestone_progress, project_segments_between, project_totals, start_of_today,
-        timeline_hours, week_by_day,
+        ActivityTotals, Earnings, MilestoneProgress, MilestoneSummary, billed_duration,
+        earned_between, format_decimal_hours, format_duration, milestone_progress, pay_cents,
+        project_has_pay, project_segments_between, project_totals, start_of_today, timeline_hours,
+        week_by_day,
     },
 };
 
@@ -121,15 +125,24 @@ impl TimeyApp {
             charts::day_timeline(ui, &timeline);
         });
         ui.add_space(SPACE_LG);
-        in_progress_card(ui, &progress, now);
+        let currency = self.project_currency(project_id);
+        let default_rate = self
+            .tracker
+            .project(project_id)
+            .and_then(|project| project.default_rate);
+        in_progress_card(ui, &progress, default_rate, &currency, now);
         ui.add_space(SPACE_LG);
-        milestone_list(ui, &progress, now);
+        milestone_list(ui, &progress, &currency, now);
     }
 
     fn overview_view(&mut self, ui: &mut Ui, project_id: ProjectId, now: DateTime<Utc>) {
         let since = self.period.start(&now.with_timezone(&Local));
         let totals = project_totals(self.tracker.data(), project_id, since, now);
         let heading = format!("Totals for {}", self.project_name(project_id));
+        let data = self.tracker.data();
+        let earnings = project_has_pay(data, project_id)
+            .then(|| earned_between(data, project_id, since, now, now));
+        let currency = self.project_currency(project_id);
 
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -140,7 +153,7 @@ impl TimeyApp {
             });
         });
         ui.add_space(SPACE_MD);
-        totals_tiles(ui, totals);
+        totals_tiles(ui, totals, earnings, &currency);
         ui.add_space(SPACE_LG);
         self.all_projects_card(ui, since, now);
     }
@@ -153,7 +166,11 @@ impl TimeyApp {
             ui.label(strong(&format!("All projects · {period_label}")));
             ui.add_space(SPACE_SM);
             let is_narrow = ui.available_width() < NARROW_CONTENT_WIDTH;
-            let column_count = table_column_count(is_narrow);
+            let shows_pay = data
+                .projects
+                .iter()
+                .any(|project| project_has_pay(data, project.id));
+            let column_count = table_column_count(is_narrow) + usize::from(shows_pay);
 
             Grid::new("all_projects")
                 .num_columns(column_count)
@@ -166,6 +183,9 @@ impl TimeyApp {
                     }
                     ui.label(small_secondary("Total"));
                     ui.label(small_secondary("Hours"));
+                    if shows_pay {
+                        ui.label(small_secondary("Earned"));
+                    }
                     ui.end_row();
 
                     for project in &data.projects {
@@ -177,6 +197,9 @@ impl TimeyApp {
                         }
                         ui.label(mono(&format_duration(totals.total()), 15.0));
                         ui.label(mono(&format_decimal_hours(totals.total()), 15.0));
+                        if shows_pay {
+                            ui.label(mono(&project_earned_label(data, project, since, now), 15.0));
+                        }
                         ui.end_row();
                     }
                 });
@@ -212,7 +235,13 @@ impl TimeyApp {
     }
 }
 
-fn in_progress_card(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc>) {
+fn in_progress_card(
+    ui: &mut Ui,
+    progress: &MilestoneProgress,
+    default_rate: Option<Rate>,
+    currency: &str,
+    now: DateTime<Utc>,
+) {
     let totals = progress.in_progress;
     let (title, since) = match progress.latest() {
         Some(latest) => (
@@ -228,6 +257,13 @@ fn in_progress_card(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc
             "Since you started on this project".to_string(),
         ),
     };
+    let mut hours = format!("{} h", format_decimal_hours(totals.total()));
+    if let Some(rate) = default_rate {
+        hours = format!(
+            "{hours} · {}",
+            in_progress_pay_label(rate, totals, currency)
+        );
+    }
 
     card(ui, |ui| {
         trailing_row(
@@ -235,11 +271,7 @@ fn in_progress_card(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc
             strong(title),
             mono(&format_duration(totals.total()), 22.0),
         );
-        trailing_row(
-            ui,
-            small_secondary(&since),
-            small_secondary(&format!("{} h", format_decimal_hours(totals.total()))),
-        );
+        trailing_row(ui, small_secondary(&since), small_secondary(&hours));
         ui.add_space(SPACE_SM);
         split_bar(ui, totals, ui.available_width(), 6.0);
         ui.add_space(SPACE_XS);
@@ -247,7 +279,21 @@ fn in_progress_card(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc
     });
 }
 
-fn milestone_list(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc>) {
+/// "$30.40 so far" for an hourly default, "$500.00 fixed" for a fixed one.
+fn in_progress_pay_label(rate: Rate, totals: ActivityTotals, currency: &str) -> String {
+    let pay = MilestonePay {
+        rate,
+        billed_time: BilledTime::AllTime,
+    };
+    let amount = format_money(pay_cents(pay, totals), currency);
+
+    match rate {
+        Rate::Hourly { .. } => format!("{amount} so far"),
+        Rate::Fixed { .. } => format!("{amount} fixed"),
+    }
+}
+
+fn milestone_list(ui: &mut Ui, progress: &MilestoneProgress, currency: &str, now: DateTime<Utc>) {
     card(ui, |ui| {
         if progress.reached.is_empty() {
             ui.label(secondary(
@@ -262,18 +308,26 @@ fn milestone_list(ui: &mut Ui, progress: &MilestoneProgress, now: DateTime<Utc>)
                 ui.separator();
                 ui.add_space(SPACE_XS);
             }
-            milestone_row(ui, summary, now);
+            milestone_row(ui, summary, currency, now);
         }
     });
 }
 
-fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, now: DateTime<Utc>) {
+fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, currency: &str, now: DateTime<Utc>) {
     let took = summary.totals.total();
     let indent = 22.0;
 
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(mono(&format_duration(took), 15.0));
+            if let Some(cents) = summary.pay_cents {
+                ui.add_space(SPACE_MD);
+                ui.label(
+                    RichText::new(format_money(cents, currency))
+                        .family(semibold())
+                        .color(TEXT_PRIMARY),
+                );
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 flag_icon(ui, WARNING);
                 ui.add(
@@ -286,10 +340,13 @@ fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, now: DateTime<Utc>) {
 
     ui.horizontal(|ui| {
         ui.add_space(indent);
-        let reached = format!(
+        let mut reached = format!(
             "Reached {}",
             reached_label(summary.milestone.reached_at, now)
         );
+        if let Some(pay) = summary.milestone.pay {
+            reached = format!("{reached} · {}", pay_detail(pay, summary.totals, currency));
+        }
         let hours = format!("{} h", format_decimal_hours(took));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(small_secondary(&hours));
@@ -312,61 +369,107 @@ fn milestone_row(ui: &mut Ui, summary: &MilestoneSummary, now: DateTime<Utc>) {
     });
 }
 
-fn totals_tiles(ui: &mut Ui, totals: ActivityTotals) {
+struct Tile {
+    accent: Option<Color32>,
+    label: &'static str,
+    value: String,
+    caption: String,
+}
+
+fn totals_tiles(ui: &mut Ui, totals: ActivityTotals, earnings: Option<Earnings>, currency: &str) {
     let (active_share, generating_share) = totals.split_percentages().unwrap_or((0, 0));
-    let tiles = [
-        (
-            Some(ACTIVE_TASKING),
-            "Active Tasking",
-            totals.active_tasking,
-            share_caption(active_share, totals.active_tasking),
-        ),
-        (
-            Some(AI_GENERATING),
-            "AI Generating",
-            totals.ai_generating,
-            share_caption(generating_share, totals.ai_generating),
-        ),
-        (
-            None,
-            "Total",
-            totals.total(),
-            format!("{} h", format_decimal_hours(totals.total())),
-        ),
+    let mut tiles = vec![
+        Tile {
+            accent: Some(ACTIVE_TASKING),
+            label: "Active Tasking",
+            value: format_duration(totals.active_tasking),
+            caption: share_caption(active_share, totals.active_tasking),
+        },
+        Tile {
+            accent: Some(AI_GENERATING),
+            label: "AI Generating",
+            value: format_duration(totals.ai_generating),
+            caption: share_caption(generating_share, totals.ai_generating),
+        },
+        Tile {
+            accent: None,
+            label: "Total",
+            value: format_duration(totals.total()),
+            caption: format!("{} h", format_decimal_hours(totals.total())),
+        },
     ];
+    if let Some(earnings) = earnings {
+        tiles.push(Tile {
+            accent: None,
+            label: "Earned",
+            value: format_money(earnings.cents, currency),
+            caption: paid_milestones_caption(earnings.paid_milestones),
+        });
+    }
 
     if ui.available_width() < NARROW_CONTENT_WIDTH {
-        for (accent, label, duration, caption) in tiles {
-            stat_tile(ui, accent, label, duration, &caption);
+        for tile in &tiles {
+            stat_tile(ui, tile);
             ui.add_space(SPACE_SM);
         }
         return;
     }
 
-    ui.columns(3, |columns| {
-        for (column, (accent, label, duration, caption)) in columns.iter_mut().zip(tiles) {
-            stat_tile(column, accent, label, duration, &caption);
+    ui.columns(tiles.len(), |columns| {
+        for (column, tile) in columns.iter_mut().zip(&tiles) {
+            stat_tile(column, tile);
         }
     });
 }
 
-fn stat_tile(
-    ui: &mut Ui,
-    accent: Option<eframe::egui::Color32>,
-    label: &str,
-    duration: TimeDelta,
-    caption: &str,
-) {
+fn stat_tile(ui: &mut Ui, tile: &Tile) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            if let Some(color) = accent {
+            if let Some(color) = tile.accent {
                 status_dot(ui, color);
             }
-            ui.label(small_secondary(label));
+            ui.label(small_secondary(tile.label));
         });
-        ui.label(mono(&format_duration(duration), 24.0));
-        ui.label(small_secondary(caption));
+        ui.add(Label::new(mono(&tile.value, 24.0)).truncate());
+        ui.label(small_secondary(&tile.caption));
     });
+}
+
+fn paid_milestones_caption(count: usize) -> String {
+    if count == 1 {
+        return "From 1 paid milestone".to_string();
+    }
+
+    format!("From {count} paid milestones")
+}
+
+/// "Fixed price", "$40.00/h", or "$40.00/h on 0.67 h Active Tasking".
+fn pay_detail(pay: MilestonePay, totals: ActivityTotals, currency: &str) -> String {
+    let Rate::Hourly { cents_per_hour } = pay.rate else {
+        return "Fixed price".to_string();
+    };
+
+    let hourly_rate = format!("{}/h", format_money(cents_per_hour, currency));
+    if pay.billed_time == BilledTime::AllTime {
+        return hourly_rate;
+    }
+
+    let billed_hours = format_decimal_hours(billed_duration(pay.billed_time, totals));
+    format!("{hourly_rate} on {billed_hours} h Active Tasking")
+}
+
+fn project_earned_label(
+    data: &TrackerData,
+    project: &Project,
+    since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> String {
+    if !project_has_pay(data, project.id) {
+        return "-".to_string();
+    }
+
+    let earnings = earned_between(data, project.id, since, now, now);
+    format_money(earnings.cents, &project.currency)
 }
 
 fn share_caption(percent: i64, duration: TimeDelta) -> String {

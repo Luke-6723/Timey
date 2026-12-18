@@ -9,10 +9,11 @@ use eframe::egui::{
 use super::{
     TimeyApp,
     dialogs::{FormOutcome, form_footer},
+    pay_fields::{self, PayContext},
     theme::{
-        ACTIVE_TASKING, AI_GENERATING, BORDER_SUBTLE, CONTROL_HEIGHT, DANGER, FONT_TIMER, PRIMARY,
-        RADIUS_LG, SECONDARY_ACTION_HEIGHT, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS, SURFACE,
-        TEXT_PRIMARY, TEXT_SECONDARY, semibold,
+        ACTIVE_TASKING, AI_GENERATING, BORDER_SUBTLE, CONTROL_HEIGHT, DANGER, FONT_SMALL,
+        FONT_TIMER, PRIMARY, RADIUS_LG, SECONDARY_ACTION_HEIGHT, SPACE_LG, SPACE_MD, SPACE_SM,
+        SPACE_XS, SURFACE, TEXT_PRIMARY, TEXT_SECONDARY, semibold,
     },
     widgets::{
         ButtonColors, activity_color, activity_half, card, card_with_margin, mono, secondary,
@@ -30,7 +31,7 @@ const SWITCH_HEIGHT: f32 = 106.0;
 
 #[derive(Clone, Copy)]
 enum ProjectAction {
-    Rename,
+    Settings,
     Delete,
 }
 
@@ -86,8 +87,8 @@ impl TimeyApp {
                         Button::new("•••").min_size(Vec2::new(MENU_BUTTON_WIDTH, CONTROL_HEIGHT));
                     MenuButton::from_button(menu_button).ui(ui, |ui| {
                         ui.set_min_width(180.0);
-                        if ui.button("Rename project…").clicked() {
-                            project_action = Some(ProjectAction::Rename);
+                        if ui.button("Project settings…").clicked() {
+                            project_action = Some(ProjectAction::Settings);
                             ui.close();
                         }
                         if ui
@@ -131,7 +132,7 @@ impl TimeyApp {
             return;
         };
         match project_action {
-            Some(ProjectAction::Rename) => self.open_rename_dialog(project_id),
+            Some(ProjectAction::Settings) => self.open_settings_dialog(project_id),
             Some(ProjectAction::Delete) => self.open_delete_dialog(project_id),
             None => {}
         }
@@ -290,6 +291,7 @@ impl TimeyApp {
     }
 
     fn milestone_form_card(&mut self, ui: &mut Ui, project_id: ProjectId, now: DateTime<Utc>) {
+        let currency = self.project_currency(project_id);
         let Some(form) = self.milestone_form.as_mut() else {
             return;
         };
@@ -321,7 +323,16 @@ impl TimeyApp {
                     outcome = FormOutcome::Cancel;
                 }
 
-                ui.add_space(SPACE_SM);
+                ui.add_space(SPACE_MD);
+                if pay_fields::show(ui, &mut form.pay, &currency, PayContext::Milestone) {
+                    outcome = FormOutcome::Submit;
+                }
+                if let Some(error) = &form.error {
+                    ui.add_space(SPACE_XS);
+                    ui.label(RichText::new(error).size(FONT_SMALL).color(DANGER));
+                }
+
+                ui.add_space(SPACE_MD);
                 let footer_outcome = form_footer(ui, "Save milestone", ButtonColors::primary());
                 if footer_outcome != FormOutcome::KeepOpen {
                     outcome = footer_outcome;

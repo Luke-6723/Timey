@@ -1,8 +1,12 @@
 use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
-use timey::model::{Activity, Milestone, Project, RunningTimer, TimeEntry, TrackerData};
+use timey::model::{
+    Activity, BilledTime, Milestone, MilestonePay, Project, Rate, RunningTimer, TimeEntry,
+    TrackerData,
+};
 use timey::report::{
-    ActivityTotals, Period, Segment, format_decimal_hours, format_duration, milestone_progress,
-    project_segments_between, project_totals, project_totals_between, timeline_hours, week_by_day,
+    ActivityTotals, Period, Segment, earned_between, format_decimal_hours, format_duration,
+    milestone_progress, pay_cents, project_has_pay, project_segments_between, project_totals,
+    project_totals_between, timeline_hours, week_by_day,
 };
 
 fn utc(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
@@ -31,10 +35,14 @@ fn data_with_entries(entries: Vec<TimeEntry>, running: Option<RunningTimer>) -> 
             Project {
                 id: 0,
                 name: "Timey".to_string(),
+                default_rate: None,
+                currency: "$".to_string(),
             },
             Project {
                 id: 1,
                 name: "Helideck".to_string(),
+                default_rate: None,
+                currency: "$".to_string(),
             },
         ],
         entries,
@@ -217,16 +225,19 @@ fn milestone_progress_times_each_milestone_from_the_previous_one() {
             project_id: 0,
             name: "Second".to_string(),
             reached_at: utc(18, 10, 15),
+            pay: None,
         },
         Milestone {
             project_id: 0,
             name: "First".to_string(),
             reached_at: utc(18, 9, 30),
+            pay: None,
         },
         Milestone {
             project_id: 1,
             name: "Other project".to_string(),
             reached_at: utc(18, 9, 45),
+            pay: None,
         },
     ];
 
@@ -335,4 +346,120 @@ fn timeline_hours_default_to_working_day_and_widen_to_fit() {
     assert_eq!(timeline_hours(day_start, &[], &[]), (9, 18));
     assert_eq!(timeline_hours(day_start, &[late_segment], &[]), (7, 20));
     assert_eq!(timeline_hours(day_start, &[], &[utc(18, 21, 0)]), (9, 21));
+}
+
+fn hourly(cents_per_hour: i64, billed_time: BilledTime) -> MilestonePay {
+    MilestonePay {
+        rate: Rate::Hourly { cents_per_hour },
+        billed_time,
+    }
+}
+
+fn milestone(name: &str, reached_at: DateTime<Utc>, pay: Option<MilestonePay>) -> Milestone {
+    Milestone {
+        project_id: 0,
+        name: name.to_string(),
+        reached_at,
+        pay,
+    }
+}
+
+#[test]
+fn hourly_pay_uses_hours_rounded_as_shown() {
+    let totals = ActivityTotals {
+        active_tasking: TimeDelta::minutes(40),
+        ai_generating: TimeDelta::minutes(15),
+    };
+
+    // 55 minutes shows as 0.92 h, and 0.92 h at $40 is $36.80.
+    assert_eq!(pay_cents(hourly(4_000, BilledTime::AllTime), totals), 3_680);
+    // 40 minutes shows as 0.67 h, and 0.67 h at $40 is $26.80.
+    assert_eq!(
+        pay_cents(hourly(4_000, BilledTime::ActiveTaskingOnly), totals),
+        2_680
+    );
+}
+
+#[test]
+fn fixed_pay_ignores_time() {
+    let pay = MilestonePay {
+        rate: Rate::Fixed { cents: 50_000 },
+        billed_time: BilledTime::ActiveTaskingOnly,
+    };
+
+    assert_eq!(pay_cents(pay, ActivityTotals::default()), 50_000);
+}
+
+#[test]
+fn milestone_progress_includes_each_milestones_pay() {
+    let mut data = data_with_entries(
+        vec![entry(
+            0,
+            Activity::ActiveTasking,
+            utc(18, 9, 0),
+            utc(18, 10, 0),
+        )],
+        None,
+    );
+    data.milestones = vec![
+        milestone(
+            "Paid",
+            utc(18, 9, 30),
+            Some(hourly(6_000, BilledTime::AllTime)),
+        ),
+        milestone("Unpaid", utc(18, 10, 0), None),
+    ];
+
+    let progress = milestone_progress(&data, 0, utc(18, 12, 0));
+
+    assert_eq!(progress.reached[0].pay_cents, None);
+    assert_eq!(progress.reached[1].pay_cents, Some(3_000));
+}
+
+#[test]
+fn earned_between_counts_milestones_reached_in_the_range() {
+    let mut data = data_with_entries(Vec::new(), None);
+    let fixed = |cents| {
+        Some(MilestonePay {
+            rate: Rate::Fixed { cents },
+            billed_time: BilledTime::AllTime,
+        })
+    };
+    data.milestones = vec![
+        milestone("Yesterday", utc(17, 12, 0), fixed(10_000)),
+        milestone("Today", utc(18, 9, 0), fixed(50_000)),
+        milestone("Also today", utc(18, 11, 0), fixed(2_500)),
+    ];
+
+    let today = earned_between(
+        &data,
+        0,
+        Some(utc(18, 0, 0)),
+        utc(18, 12, 0),
+        utc(18, 12, 0),
+    );
+    let all_time = earned_between(&data, 0, None, utc(18, 12, 0), utc(18, 12, 0));
+
+    assert_eq!(today.cents, 52_500);
+    assert_eq!(today.paid_milestones, 2);
+    assert_eq!(all_time.cents, 62_500);
+    assert_eq!(all_time.paid_milestones, 3);
+}
+
+#[test]
+fn project_has_pay_checks_default_rate_and_milestones() {
+    let mut data = data_with_entries(Vec::new(), None);
+    assert!(!project_has_pay(&data, 0));
+
+    data.projects[1].default_rate = Some(Rate::Hourly {
+        cents_per_hour: 4_000,
+    });
+    data.milestones = vec![milestone(
+        "Paid",
+        utc(18, 9, 0),
+        Some(hourly(4_000, BilledTime::AllTime)),
+    )];
+
+    assert!(project_has_pay(&data, 0));
+    assert!(project_has_pay(&data, 1));
 }

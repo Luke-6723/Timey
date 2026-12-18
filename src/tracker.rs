@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use crate::model::{Activity, Milestone, Project, ProjectId, RunningTimer, TimeEntry, TrackerData};
+use crate::model::{
+    Activity, DEFAULT_CURRENCY, Milestone, MilestonePay, Project, ProjectId, Rate, RunningTimer,
+    TimeEntry, TrackerData,
+};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TrackerError {
@@ -46,6 +49,8 @@ impl Tracker {
         self.data.projects.push(Project {
             id: project_id,
             name,
+            default_rate: None,
+            currency: DEFAULT_CURRENCY.to_string(),
         });
 
         Ok(project_id)
@@ -65,6 +70,30 @@ impl Tracker {
             .ok_or(TrackerError::UnknownProject(project_id))?;
 
         project.name = name;
+
+        Ok(())
+    }
+
+    /// Sets what the project's milestones pay by default. A blank currency becomes "$".
+    pub fn set_project_pay(
+        &mut self,
+        project_id: ProjectId,
+        default_rate: Option<Rate>,
+        currency: &str,
+    ) -> Result<(), TrackerError> {
+        let project = self
+            .data
+            .projects
+            .iter_mut()
+            .find(|project| project.id == project_id)
+            .ok_or(TrackerError::UnknownProject(project_id))?;
+
+        let trimmed_currency = currency.trim();
+        project.default_rate = default_rate;
+        project.currency = DEFAULT_CURRENCY.to_string();
+        if !trimmed_currency.is_empty() {
+            project.currency = trimmed_currency.to_string();
+        }
 
         Ok(())
     }
@@ -101,6 +130,7 @@ impl Tracker {
         &mut self,
         project_id: ProjectId,
         name: &str,
+        pay: Option<MilestonePay>,
         now: DateTime<Utc>,
     ) -> Result<(), TrackerError> {
         if self.project(project_id).is_none() {
@@ -112,6 +142,7 @@ impl Tracker {
             project_id,
             name,
             reached_at: now,
+            pay,
         });
 
         Ok(())

@@ -4,6 +4,7 @@
 mod charts;
 mod dialogs;
 mod fonts;
+mod pay_fields;
 mod theme;
 mod tracker_panel;
 mod views;
@@ -14,11 +15,12 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SubsecRound, Utc};
 use eframe::egui::{
     self, Align, Align2, Button, CornerRadius, Frame, Id, Key, KeyboardShortcut, Label, Layout,
-    Margin, Modifiers, Order, ScrollArea, Stroke, Vec2,
+    Margin, Modifiers, Order, ScrollArea, Stroke, Vec2, containers::menu::MenuButton,
 };
 
 use self::{
-    dialogs::{FormOutcome, NameForm, ProjectDialog},
+    dialogs::{FormOutcome, ProjectDialog, ProjectForm},
+    pay_fields::PayFields,
     theme::{
         BACKGROUND, CONTROL_HEIGHT, DANGER, RADIUS_MD, SIDEBAR, SPACE_LG, SPACE_SM, SPACE_XL,
         SUCCESS, SURFACE_RAISED, popup_shadow,
@@ -26,8 +28,8 @@ use self::{
     widgets::status_dot,
 };
 use crate::{
-    export::export_csv_file,
-    model::{Activity, ProjectId},
+    export::{export_csv_file, export_milestones_csv_file},
+    model::{Activity, DEFAULT_CURRENCY, ProjectId},
     report::{Period, format_duration},
     storage::Storage,
     tracker::Tracker,
@@ -57,6 +59,12 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Export {
+    TimeEntries,
+    Milestones,
+}
+
 struct Toast {
     text: String,
     is_error: bool,
@@ -65,6 +73,8 @@ struct Toast {
 
 struct MilestoneForm {
     name: String,
+    pay: PayFields,
+    error: Option<String>,
     has_requested_focus: bool,
 }
 
@@ -119,7 +129,7 @@ impl TimeyApp {
             .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::same(16)))
             .show(ui, |ui| {
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    self.export_button(ui);
+                    self.export_button(ui, now);
                     ui.add_space(SPACE_SM);
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ScrollArea::vertical()
@@ -144,7 +154,7 @@ impl TimeyApp {
                         Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
                             self.tracker_panel(ui, now);
                             ui.add_space(SPACE_LG);
-                            self.export_button(ui);
+                            self.export_button(ui, now);
                             ui.add_space(SPACE_XL);
                             self.views(ui, now, true);
                         });
@@ -152,11 +162,27 @@ impl TimeyApp {
             });
     }
 
-    fn export_button(&mut self, ui: &mut egui::Ui) {
+    fn export_button(&mut self, ui: &mut egui::Ui, now: DateTime<Utc>) {
         let button =
             Button::new("Export CSV…").min_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT));
-        if ui.add(button).clicked() {
-            self.export_csv();
+        let mut chosen_export = None;
+
+        MenuButton::from_button(button).ui(ui, |ui| {
+            ui.set_min_width(220.0);
+            if ui.button("Time entries…").clicked() {
+                chosen_export = Some(Export::TimeEntries);
+                ui.close();
+            }
+            if ui.button("Milestones with pay…").clicked() {
+                chosen_export = Some(Export::Milestones);
+                ui.close();
+            }
+        });
+
+        match chosen_export {
+            Some(Export::TimeEntries) => self.export_time_entries(),
+            Some(Export::Milestones) => self.export_milestones(now),
+            None => {}
         }
     }
 
@@ -233,12 +259,16 @@ impl TimeyApp {
     }
 
     fn open_new_project_dialog(&mut self) {
-        self.dialog = Some(ProjectDialog::Create(NameForm::new(String::new())));
+        self.dialog = Some(ProjectDialog::Create(ProjectForm::blank()));
     }
 
-    fn open_rename_dialog(&mut self, project_id: ProjectId) {
-        let form = NameForm::new(self.project_name(project_id));
-        self.dialog = Some(ProjectDialog::Rename { project_id, form });
+    fn open_settings_dialog(&mut self, project_id: ProjectId) {
+        let Some(project) = self.tracker.project(project_id) else {
+            return;
+        };
+
+        let form = ProjectForm::for_project(project);
+        self.dialog = Some(ProjectDialog::Edit { project_id, form });
     }
 
     fn open_delete_dialog(&mut self, project_id: ProjectId) {
@@ -264,26 +294,67 @@ impl TimeyApp {
         };
 
         match dialog {
-            ProjectDialog::Create(form) => match self.tracker.add_project(&form.name) {
-                Ok(project_id) => {
-                    self.select_project(project_id);
-                    self.persist();
-                }
-                Err(error) => {
-                    self.dialog = Some(ProjectDialog::Create(form.with_error(error.to_string())));
-                }
-            },
-            ProjectDialog::Rename { project_id, form } => {
-                match self.tracker.rename_project(project_id, &form.name) {
-                    Ok(()) => self.persist(),
-                    Err(error) => {
-                        let form = form.with_error(error.to_string());
-                        self.dialog = Some(ProjectDialog::Rename { project_id, form });
-                    }
-                }
+            ProjectDialog::Create(form) => self.create_project(form),
+            ProjectDialog::Edit { project_id, form } => {
+                self.save_project_settings(project_id, form)
             }
             ProjectDialog::Delete { project_id, name } => self.delete_project(project_id, &name),
         }
+    }
+
+    /// Checks the pay amount before creating anything, so a typo never leaves a half-made project.
+    fn create_project(&mut self, form: ProjectForm) {
+        let default_rate = match form.pay.rate() {
+            Ok(rate) => rate,
+            Err(error) => {
+                self.dialog = Some(ProjectDialog::Create(form.with_error(error.to_string())));
+                return;
+            }
+        };
+
+        let project_id = match self.tracker.add_project(&form.name) {
+            Ok(project_id) => project_id,
+            Err(error) => {
+                self.dialog = Some(ProjectDialog::Create(form.with_error(error.to_string())));
+                return;
+            }
+        };
+
+        if let Err(error) = self
+            .tracker
+            .set_project_pay(project_id, default_rate, &form.currency)
+        {
+            self.show_error(error.to_string());
+        }
+
+        self.select_project(project_id);
+        self.persist();
+    }
+
+    fn save_project_settings(&mut self, project_id: ProjectId, form: ProjectForm) {
+        let default_rate = match form.pay.rate() {
+            Ok(rate) => rate,
+            Err(error) => {
+                let form = form.with_error(error.to_string());
+                self.dialog = Some(ProjectDialog::Edit { project_id, form });
+                return;
+            }
+        };
+
+        if let Err(error) = self.tracker.rename_project(project_id, &form.name) {
+            let form = form.with_error(error.to_string());
+            self.dialog = Some(ProjectDialog::Edit { project_id, form });
+            return;
+        }
+
+        if let Err(error) = self
+            .tracker
+            .set_project_pay(project_id, default_rate, &form.currency)
+        {
+            self.show_error(error.to_string());
+        }
+
+        self.persist();
     }
 
     fn delete_project(&mut self, project_id: ProjectId, name: &str) {
@@ -339,23 +410,39 @@ impl TimeyApp {
         self.pause(now);
     }
 
+    /// Opens the milestone form with the project's default pay filled in.
     fn open_milestone_form(&mut self) {
-        if self.selected_project.is_none() {
+        let Some(project) = self
+            .selected_project
+            .and_then(|project_id| self.tracker.project(project_id))
+        else {
             return;
-        }
+        };
 
         self.milestone_form = Some(MilestoneForm {
             name: String::new(),
+            pay: PayFields::from_rate(project.default_rate),
+            error: None,
             has_requested_focus: false,
         });
     }
 
     fn save_milestone(&mut self, project_id: ProjectId, now: DateTime<Utc>) {
-        let Some(form) = self.milestone_form.take() else {
+        let Some(form) = self.milestone_form.as_mut() else {
             return;
         };
 
-        if let Err(error) = self.tracker.add_milestone(project_id, &form.name, now) {
+        let pay = match form.pay.milestone_pay() {
+            Ok(pay) => pay,
+            Err(error) => {
+                form.error = Some(error.to_string());
+                return;
+            }
+        };
+        let name = form.name.clone();
+        self.milestone_form = None;
+
+        if let Err(error) = self.tracker.add_milestone(project_id, &name, pay, now) {
             self.show_error(error.to_string());
             return;
         }
@@ -364,16 +451,26 @@ impl TimeyApp {
         self.persist();
     }
 
-    fn export_csv(&mut self) {
-        let chosen_path = rfd::FileDialog::new()
-            .set_file_name("timey-export.csv")
-            .add_filter("CSV", &["csv"])
-            .save_file();
-        let Some(path) = chosen_path else {
+    fn export_time_entries(&mut self) {
+        let Some(path) = choose_csv_path("timey-time-entries.csv") else {
             return;
         };
 
-        match export_csv_file(self.tracker.data(), &path) {
+        let result = export_csv_file(self.tracker.data(), &path);
+        self.report_export(result, &path);
+    }
+
+    fn export_milestones(&mut self, now: DateTime<Utc>) {
+        let Some(path) = choose_csv_path("timey-milestones.csv") else {
+            return;
+        };
+
+        let result = export_milestones_csv_file(self.tracker.data(), &path, now);
+        self.report_export(result, &path);
+    }
+
+    fn report_export(&mut self, result: Result<(), csv::Error>, path: &std::path::Path) {
+        match result {
             Ok(()) => self.show_success(format!("Exported to {}", path.display())),
             Err(error) => self.show_error(format!("Export failed: {error}")),
         }
@@ -390,6 +487,13 @@ impl TimeyApp {
             .project(project_id)
             .map(|project| project.name.clone())
             .unwrap_or_default()
+    }
+
+    fn project_currency(&self, project_id: ProjectId) -> String {
+        self.tracker
+            .project(project_id)
+            .map(|project| project.currency.clone())
+            .unwrap_or_else(|| DEFAULT_CURRENCY.to_string())
     }
 
     fn show_error(&mut self, text: String) {
@@ -487,6 +591,13 @@ impl eframe::App for TimeyApp {
 /// Whole seconds keep each row's parts adding up to the total shown beside them.
 fn current_time() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(0)
+}
+
+fn choose_csv_path(suggested_name: &str) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_file_name(suggested_name)
+        .add_filter("CSV", &["csv"])
+        .save_file()
 }
 
 fn new_project_shortcut() -> KeyboardShortcut {

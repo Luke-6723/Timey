@@ -15,6 +15,8 @@ fn sample_data() -> TrackerData {
         projects: vec![Project {
             id: 0,
             name: "Timey".to_string(),
+            default_rate: None,
+            currency: "$".to_string(),
         }],
         entries: Vec::new(),
         running: Some(RunningTimer {
@@ -67,4 +69,27 @@ fn unreadable_file_is_moved_aside_and_data_starts_empty() {
         fs::read_to_string(backup_path).expect("backup should be readable"),
         "not json"
     );
+}
+
+#[test]
+fn data_saved_before_pay_existed_still_loads() {
+    let folder = tempfile::tempdir().expect("temp dir should be created");
+    let path = folder.path().join("timey.json");
+    let old_file = r#"{
+        "projects": [{ "id": 0, "name": "Timey" }],
+        "entries": [],
+        "running": null,
+        "next_project_id": 1,
+        "milestones": [{ "project_id": 0, "name": "Done", "reached_at": "2026-12-18T09:00:00Z" }]
+    }"#;
+    fs::write(&path, old_file).expect("old file should be written");
+
+    let loaded = Storage::new(path)
+        .load(now())
+        .expect("old file should load");
+
+    assert_eq!(loaded.data.projects[0].currency, "$");
+    assert_eq!(loaded.data.projects[0].default_rate, None);
+    assert_eq!(loaded.data.milestones[0].pay, None);
+    assert!(loaded.corrupt_backup.is_none());
 }

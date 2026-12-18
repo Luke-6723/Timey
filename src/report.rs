@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
 
-use crate::model::{Activity, Milestone, ProjectId, TrackerData};
+use crate::model::{Activity, BilledTime, Milestone, MilestonePay, ProjectId, Rate, TrackerData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Period {
@@ -76,6 +76,8 @@ pub struct MilestoneSummary<'a> {
     pub milestone: &'a Milestone,
     /// Time spent since the previous milestone, or since the start for the first one.
     pub totals: ActivityTotals,
+    /// What the milestone paid, in cents, when it has pay set.
+    pub pay_cents: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +92,12 @@ impl<'a> MilestoneProgress<'a> {
     pub fn latest(&self) -> Option<&'a Milestone> {
         self.reached.first().map(|summary| summary.milestone)
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Earnings {
+    pub cents: i64,
+    pub paid_milestones: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,7 +162,12 @@ pub fn milestone_progress(
     let mut previous_reached_at = None;
     for milestone in milestones {
         let totals = totals_between(&project_segments, previous_reached_at, milestone.reached_at);
-        reached.push(MilestoneSummary { milestone, totals });
+        let pay_cents = milestone.pay.map(|pay| pay_cents(pay, totals));
+        reached.push(MilestoneSummary {
+            milestone,
+            totals,
+            pay_cents,
+        });
         previous_reached_at = Some(milestone.reached_at);
     }
 
@@ -165,6 +178,67 @@ pub fn milestone_progress(
         reached,
         in_progress,
     }
+}
+
+/// What a milestone pays. Hourly pay uses the hours as shown, rounded to 0.01 h,
+/// so the amount always equals the hours on screen times the rate.
+pub fn pay_cents(pay: MilestonePay, totals: ActivityTotals) -> i64 {
+    match pay.rate {
+        Rate::Fixed { cents } => cents,
+        Rate::Hourly { cents_per_hour } => {
+            let hundredths = hundredths_of_hour(billed_duration(pay.billed_time, totals));
+            hundredths.saturating_mul(cents_per_hour).saturating_add(50) / 100
+        }
+    }
+}
+
+/// The part of the tracked time an hourly rate pays for.
+pub fn billed_duration(billed_time: BilledTime, totals: ActivityTotals) -> TimeDelta {
+    match billed_time {
+        BilledTime::AllTime => totals.total(),
+        BilledTime::ActiveTaskingOnly => totals.active_tasking,
+    }
+}
+
+/// Pay from the project's milestones reached inside `from..=to`.
+pub fn earned_between(
+    data: &TrackerData,
+    project_id: ProjectId,
+    from: Option<DateTime<Utc>>,
+    to: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Earnings {
+    let from = from.unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let progress = milestone_progress(data, project_id, now);
+    let paid_amounts = progress
+        .reached
+        .iter()
+        .filter(|summary| {
+            summary.milestone.reached_at >= from && summary.milestone.reached_at <= to
+        })
+        .filter_map(|summary| summary.pay_cents);
+
+    let mut earnings = Earnings::default();
+    for cents in paid_amounts {
+        earnings.cents += cents;
+        earnings.paid_milestones += 1;
+    }
+
+    earnings
+}
+
+/// Whether the project has a default rate or any milestone with pay.
+pub fn project_has_pay(data: &TrackerData, project_id: ProjectId) -> bool {
+    let has_default_rate = data
+        .projects
+        .iter()
+        .any(|project| project.id == project_id && project.default_rate.is_some());
+    let has_paid_milestone = data
+        .milestones
+        .iter()
+        .any(|milestone| milestone.project_id == project_id && milestone.pay.is_some());
+
+    has_default_rate || has_paid_milestone
 }
 
 /// Monday to Sunday of the week containing `now`, across all projects.
@@ -226,14 +300,20 @@ pub fn format_duration(duration: TimeDelta) -> String {
 
 /// Hours as a decimal rounded to two places, for timesheets: 30 minutes is "0.50".
 pub fn format_decimal_hours(duration: TimeDelta) -> String {
-    let total_seconds = duration.num_seconds().max(0);
-    let hundredths_of_hour = (total_seconds * 100 + 1800) / 3600;
+    let hundredths_of_hour = hundredths_of_hour(duration);
 
     format!(
         "{}.{:02}",
         hundredths_of_hour / 100,
         hundredths_of_hour % 100
     )
+}
+
+/// Hours rounded to the nearest hundredth, as a whole number: 30 minutes is 50.
+fn hundredths_of_hour(duration: TimeDelta) -> i64 {
+    let total_seconds = duration.num_seconds().max(0);
+
+    (total_seconds * 100 + 1800) / 3600
 }
 
 /// Finished entries plus the running timer, which ends at `now`.

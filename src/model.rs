@@ -21,10 +21,53 @@ impl Activity {
     }
 }
 
+pub const DEFAULT_CURRENCY: &str = "$";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
+    /// What a milestone on this project pays unless the milestone says otherwise.
+    #[serde(default)]
+    pub default_rate: Option<Rate>,
+    /// Shown before amounts, such as "$" or "£". No conversion is done.
+    #[serde(default = "default_currency")]
+    pub currency: String,
+}
+
+/// How a piece of work is paid. Amounts are whole cents (or pence) to avoid rounding drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rate {
+    Hourly { cents_per_hour: i64 },
+    Fixed { cents: i64 },
+}
+
+/// Which tracked time an hourly milestone pays for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BilledTime {
+    #[default]
+    AllTime,
+    ActiveTaskingOnly,
+}
+
+impl BilledTime {
+    pub const ALL: [BilledTime; 2] = [BilledTime::AllTime, BilledTime::ActiveTaskingOnly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BilledTime::AllTime => "All time",
+            BilledTime::ActiveTaskingOnly => "Active Tasking only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestonePay {
+    pub rate: Rate,
+    /// Only used by hourly rates.
+    pub billed_time: BilledTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +90,8 @@ pub struct Milestone {
     pub project_id: ProjectId,
     pub name: String,
     pub reached_at: DateTime<Utc>,
+    #[serde(default)]
+    pub pay: Option<MilestonePay>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,4 +119,8 @@ pub struct TrackerData {
     pub running: Option<RunningTimer>,
     pub next_project_id: ProjectId,
     pub milestones: Vec<Milestone>,
+}
+
+fn default_currency() -> String {
+    DEFAULT_CURRENCY.to_string()
 }

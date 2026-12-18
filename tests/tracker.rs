@@ -1,5 +1,5 @@
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use timey::model::{Activity, TimeEntry};
+use timey::model::{Activity, BilledTime, MilestonePay, Rate, TimeEntry};
 use timey::tracker::{Tracker, TrackerError};
 
 fn minutes_after_nine(minutes: i64) -> DateTime<Utc> {
@@ -239,7 +239,12 @@ fn add_milestone_records_trimmed_name_and_time() {
     let (mut tracker, project_id) = tracker_with_project("Timey");
 
     tracker
-        .add_milestone(project_id, "  Login flow working ", minutes_after_nine(40))
+        .add_milestone(
+            project_id,
+            "  Login flow working ",
+            None,
+            minutes_after_nine(40),
+        )
         .expect("milestone should be added");
 
     let milestone = &tracker.data().milestones[0];
@@ -256,13 +261,13 @@ fn blank_milestone_name_is_numbered_per_project() {
         .expect("second project should be added");
 
     tracker
-        .add_milestone(other_project, "", minutes_after_nine(0))
+        .add_milestone(other_project, "", None, minutes_after_nine(0))
         .expect("milestone should be added");
     tracker
-        .add_milestone(project_id, "", minutes_after_nine(1))
+        .add_milestone(project_id, "", None, minutes_after_nine(1))
         .expect("milestone should be added");
     tracker
-        .add_milestone(project_id, "   ", minutes_after_nine(2))
+        .add_milestone(project_id, "   ", None, minutes_after_nine(2))
         .expect("milestone should be added");
 
     let names: Vec<&str> = tracker
@@ -280,7 +285,7 @@ fn add_milestone_to_unknown_project_fails() {
     let mut tracker = Tracker::default();
 
     assert_eq!(
-        tracker.add_milestone(3, "Done", minutes_after_nine(0)),
+        tracker.add_milestone(3, "Done", None, minutes_after_nine(0)),
         Err(TrackerError::UnknownProject(3))
     );
 }
@@ -289,7 +294,7 @@ fn add_milestone_to_unknown_project_fails() {
 fn delete_project_removes_its_milestones() {
     let (mut tracker, project_id) = tracker_with_project("Timey");
     tracker
-        .add_milestone(project_id, "Done", minutes_after_nine(0))
+        .add_milestone(project_id, "Done", None, minutes_after_nine(0))
         .expect("milestone should be added");
 
     tracker
@@ -316,4 +321,57 @@ fn last_activity_is_the_most_recently_finished_one() {
         tracker.last_activity(project_id),
         Some(Activity::AiGenerating)
     );
+}
+
+#[test]
+fn set_project_pay_stores_rate_and_currency() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    let rate = Some(Rate::Hourly {
+        cents_per_hour: 4_000,
+    });
+
+    tracker
+        .set_project_pay(project_id, rate, " £ ")
+        .expect("pay should be set");
+
+    let project = tracker.project(project_id).expect("project should exist");
+    assert_eq!(project.default_rate, rate);
+    assert_eq!(project.currency, "£");
+}
+
+#[test]
+fn blank_currency_falls_back_to_dollars() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+
+    tracker
+        .set_project_pay(project_id, None, "  ")
+        .expect("pay should be set");
+
+    let project = tracker.project(project_id).expect("project should exist");
+    assert_eq!(project.currency, "$");
+}
+
+#[test]
+fn set_pay_on_unknown_project_fails() {
+    let mut tracker = Tracker::default();
+
+    assert_eq!(
+        tracker.set_project_pay(7, None, "$"),
+        Err(TrackerError::UnknownProject(7))
+    );
+}
+
+#[test]
+fn add_milestone_keeps_its_pay() {
+    let (mut tracker, project_id) = tracker_with_project("Timey");
+    let pay = MilestonePay {
+        rate: Rate::Fixed { cents: 50_000 },
+        billed_time: BilledTime::AllTime,
+    };
+
+    tracker
+        .add_milestone(project_id, "Shipped", Some(pay), minutes_after_nine(0))
+        .expect("milestone should be added");
+
+    assert_eq!(tracker.data().milestones[0].pay, Some(pay));
 }

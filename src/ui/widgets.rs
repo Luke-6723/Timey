@@ -266,6 +266,12 @@ pub fn split_bar(ui: &mut Ui, totals: ActivityTotals, width: f32, height: f32) {
 
 /// A segmented control for choosing the reporting period.
 pub fn period_picker(ui: &mut Ui, period: &mut Period) {
+    let options = Period::ALL.map(|option| (option, option.label()));
+    segmented(ui, period, &options);
+}
+
+/// A row of joined buttons where exactly one option is selected.
+pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, options: &[(T, &str)]) {
     Frame::new()
         .fill(SURFACE_RAISED)
         .corner_radius(CornerRadius::same(RADIUS_MD))
@@ -278,10 +284,10 @@ pub fn period_picker(ui: &mut Ui, period: &mut Period) {
             ui.style_mut().visuals.widgets.inactive.weak_bg_fill = SURFACE_RAISED;
 
             ui.horizontal(|ui| {
-                for option in periods_in_reading_order(ui) {
-                    let button = Button::selectable(*period == option, option.label());
+                for (value, label) in in_reading_order(ui, options) {
+                    let button = Button::selectable(*selected == *value, *label);
                     if ui.add(button).clicked() {
-                        *period = option;
+                        *selected = *value;
                     }
                 }
             });
@@ -289,14 +295,14 @@ pub fn period_picker(ui: &mut Ui, period: &mut Period) {
 }
 
 /// Inside a right-to-left row the first button added lands on the right, so the
-/// options are added in reverse to still read Today, This week, All time.
-fn periods_in_reading_order(ui: &Ui) -> Vec<Period> {
-    let mut periods = Period::ALL.to_vec();
+/// options are added in reverse there to still read left to right.
+fn in_reading_order<'a, T>(ui: &Ui, options: &'a [(T, &'a str)]) -> Vec<&'a (T, &'a str)> {
+    let mut ordered: Vec<_> = options.iter().collect();
     if ui.layout().prefer_right_to_left() {
-        periods.reverse();
+        ordered.reverse();
     }
 
-    periods
+    ordered
 }
 
 /// Keyboard shortcut text shown at the right of a button.
