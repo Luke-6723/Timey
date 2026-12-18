@@ -16,12 +16,21 @@ to see how long each one took and how that time was split.
 - The running timer shows in the window title, so you can see it from the taskbar.
 - Milestones: the time since the previous milestone, split by activity, and a
   timeline of today with a flag at each milestone.
-- Overview: totals for today, this week (starting Monday) or all time, and a
-  table of every project.
+- Turns: each prompt counts as a turn, so every milestone shows how many prompts
+  it took. A turn is counted when AI Generating starts from Active Tasking or
+  from idle.
+- Sessions: run several AI sessions in one project, such as more than one
+  terminal. Every project has a Main session; add named ones and each gets a
+  Prompt button that counts turns for that session alone.
+- Pay: give a project a default hourly rate or fixed price per milestone, in its
+  own currency, and change it for any one milestone. Hourly pay can cover all
+  tracked time or Active Tasking only.
+- Overview: totals and pay earned for today, this week (starting Monday) or all
+  time, and a table of every project.
 - Reports: hours per day for the current week, stacked by activity.
 - Hours are also shown as decimals rounded to two places (30 minutes is 0.50),
   ready to enter on a timesheet.
-- CSV export of all finished time entries.
+- CSV export of time entries, and of milestones with their turns and pay.
 - Dark theme. Narrow windows switch to a single scrolling column.
 
 ## Keyboard shortcuts
@@ -32,6 +41,7 @@ to see how long each one took and how that time was split.
 | `2` | Start AI Generating |
 | `Space` | Pause, or resume the last activity |
 | `M` | Mark a milestone |
+| `Ctrl+1` to `Ctrl+9` (`Cmd` on macOS) | Count a prompt in that session row, Main first |
 | `Ctrl+N` (`Cmd+N` on macOS) | New project |
 
 Shortcuts are ignored while you are typing in a text field or a dialog is open.
@@ -68,8 +78,9 @@ closed.
 
 ## CSV export
 
-**Export CSV…** writes every finished time entry, oldest first, with these
-columns:
+**Export CSV…** offers two files.
+
+**Time entries** lists every finished stretch of time, oldest first:
 
 | Column | Example |
 |--------|---------|
@@ -81,8 +92,27 @@ columns:
 | `duration_hours` | `0.50` |
 | `duration_seconds` | `1800` |
 
-Times are in your local time zone. A timer that is still running is not included
-until it is paused or switched.
+A timer that is still running is not included until it is paused or switched.
+
+**Milestones with pay** lists every milestone, oldest first:
+
+| Column | Example |
+|--------|---------|
+| `project` | `Timey` |
+| `milestone` | `Login flow working` |
+| `reached` | `2026-12-18 11:00:00` |
+| `duration` | `1:00:00` |
+| `duration_hours` | `1.00` |
+| `turns` | `7` |
+| `session_turns` | `Main: 5; API terminal: 2` |
+| `billed_hours` | `0.67` (hourly pay only) |
+| `pay_type` | `hourly` or `fixed` |
+| `hourly_rate` | `40.00` |
+| `amount` | `26.80` |
+| `currency` | `$` |
+
+Times are in your local time zone. Hourly amounts are the hours shown, rounded to
+0.01 h, times the rate.
 
 ## Licence
 
