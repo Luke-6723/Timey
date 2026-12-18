@@ -66,9 +66,9 @@ impl TimeyApp {
         }
 
         ui.add_space(SPACE_LG);
-        self.sessions_card(ui, project_id, now);
-        ui.add_space(SPACE_LG);
         self.today_card(ui, project_id, now);
+        ui.add_space(SPACE_LG);
+        self.sessions_card(ui, project_id, now);
     }
 
     fn project_bar(&mut self, ui: &mut Ui) {
